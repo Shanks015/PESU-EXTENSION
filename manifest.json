@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "PESU Auto PDF Unlocker",
-  "version": "4.3",
-  "description": "Replaces locked PESU PDF iframes with a selectable-text OCR viewer, plus dark mode, a 75% attendance helper and PYQ search.",
+  "version": "4.7",
+  "description": "Replaces locked PESU PDF iframes with a selectable-text OCR viewer, plus course-file downloads, dark mode, a 75% attendance helper and PYQ search.",
   "content_security_policy": {
     "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self';"
   },
@@ -12,17 +12,29 @@
     "declarativeContent",
     "storage",
     "notifications",
-    "downloads"
+    "downloads",
+    "cookies",
+    "declarativeNetRequest"
   ],
   "host_permissions": [
     "https://www.pesuacademy.com/*",
     "https://pesuacademy.com/*",
     "https://*.pesuacademy.com/*",
     "https://files.pesuacademy.com/*",
-    "http://1.6.83.11:8081/*"
+    "http://14.143.33.149/*"
   ],
+  "declarative_net_request": {
+    "rule_resources": [
+      {
+        "id": "course-file-cors",
+        "enabled": true,
+        "path": "rules.json"
+      }
+    ]
+  },
   "background": {
-    "service_worker": "background.js"
+    "service_worker": "background.js",
+    "type": "module"
   },
   "action": {
     "default_title": "PESU Auto PDF Unlocker Active",
@@ -38,8 +50,11 @@
       "js": [
         "naming.js",
         "attendance.js",
+        "attendanceDaily.js",
         "content.js",
-        "features.js"
+        "features.js",
+        "courseFiles.js",
+        "courseDownloader.js"
       ],
       "all_frames": true,
       "run_at": "document_end"

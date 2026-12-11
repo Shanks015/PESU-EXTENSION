@@ -12,9 +12,7 @@
 
   const PYQ_SUBJECT_KEY = "pesuPyqSubject";
   const SEEN_KEY = "pesuSeenItems";
-  const PYQ_BASE = "http://1.6.83.11:8081/cgi-bin/koha/opac-search.pl";
-  const PYQ_PAGE_SIZE = 20; // Koha shows 20 hits per page
-  const PYQ_MAX_PAGES = 5; // safety cap: 100 papers per subject
+  const PYQ_BASE = "http://14.143.33.149/Search.aspx";
 
   /* ───────────── course/subject detection (MyCourses page) ───────────── */
 
@@ -67,12 +65,7 @@
     return Array.from(byKey.values());
   }
 
-  /* ── course code → library subject key (adapted from PESU-MAX) ──────
-     The library catalogues each QP under the subject part of the course
-     code: UE20CS301 is filed as "(CS301)", UE24CS251A as "(CS251)".
-     Searching Koha with the full code finds nothing, so strip the scheme
-     prefix and any section suffix first (cf. ndigvijay/PESU-MAX
-     src/helpers/libraryPaperLinks.js → subjectKeyFromCourseCode). */
+  /* ── course code → library subject key (PESU-MAX) ────── */
 
   const SCHEME_PATTERN = /^[A-Z]{2}\d{2}(?=[A-Z])/;
 
@@ -82,10 +75,6 @@
     return subjectKey.length >= 4 ? subjectKey : code;
   }
 
-  // Every subject key worth trying for a code, most specific first:
-  //   UE24CS251A   -> ["CS251A", "CS251"]
-  //   UE21CS342AA1 -> ["CS342AA1", "CS342"]
-  //   UE20CS301    -> ["CS301"]
   function searchKeysForCode(courseCode) {
     const code = String(courseCode || "").trim().toUpperCase();
     if (!code) return [];
@@ -96,143 +85,21 @@
     };
     const subjectKey = subjectKeyFromCourseCode(code);
     add(subjectKey);
-    add(subjectKey.replace(/[A-Z]+$/, "")); // drop section suffix: CS251A -> CS251
-    add((subjectKey.match(/^[A-Z]{2,4}\d{3}/) || [""])[0]); // dept + number only
+    add(subjectKey.replace(/[A-Z]+$/, ""));
+    add((subjectKey.match(/^[A-Z]{2,4}\d{3}/) || [""])[0]);
     return keys;
   }
 
-  // Trailing "(CODE)" group of a QP title -> individual codes.
-  //   "… PESIT Autonomous (CS301)"           -> ["CS301"]
-  //   "… PESIT Autonomous (CS255/CS301)"     -> ["CS255", "CS301"]
-  function trailingCourseCodes(title) {
-    const m = String(title || "").match(/\(([A-Z0-9/ -]+)\)\s*$/i);
-    if (!m) return [];
-    return m[1].split(/[\/,\s-]+/).filter(Boolean);
-  }
-
-  // Keep only papers whose catalogue code maps back to one of our keys.
-  // Returns [] when nothing matches so the caller can try the next query.
-  function filterBySubjectKeys(results, keys) {
-    if (!keys || keys.length === 0) return results;
-    const wanted = keys.map((k) => k.toUpperCase());
-    const strict = results.filter((r) =>
-      trailingCourseCodes(r.title).some((c) => {
-        const sk = subjectKeyFromCourseCode(c);
-        return wanted.some((k) => sk === k || sk.startsWith(k) || k.startsWith(sk));
-      })
-    );
-    if (strict.length) return strict;
-    // Titles with the key in parentheses somewhere, not just at the end.
-    return results.filter((r) =>
-      wanted.some((k) => new RegExp(`\\(${k}\\)`, "i").test(r.title))
-    );
-  }
-
-  /* ───────────── Koha PYQ search ───────────── */
-
-  function kohaUrl(query) {
-    return `${PYQ_BASE}?idx=&q=${encodeURIComponent(query)}&weight_search=1`;
-  }
-
-  function parseHtml(html) {
-    try {
-      return new DOMParser().parseFromString(html, "text/html");
-    } catch {
-      return null;
-    }
-  }
-
-  function parseKohaResults(doc) {
-    const results = [];
-    if (!doc) return results;
-    const links = doc.querySelectorAll("a[href*='biblionumber']");
-    links.forEach((a) => {
-      if (!a.classList.contains("title")) return;
-      const title = (a.textContent || "").replace(/\s+/g, " ").trim();
-      let href = a.getAttribute("href") || "";
-      if (href && !/^https?:/i.test(href)) {
-        href = "http://1.6.83.11:8081" + (href.startsWith("/") ? "" : "/") + href;
-      }
-      if (title && title.length > 3) results.push({ title, href });
-    });
-    const seen = new Set();
-    return results.filter((r) => {
-      if (seen.has(r.title)) return false;
-      seen.add(r.title);
-      return true;
-    });
-  }
-
-  // "Results of search for '…', page 2 of 542" -> 542
-  function kohaPageCount(doc) {
-    const text = doc && doc.body ? doc.body.textContent : "";
-    const m = text.match(/page\s+\d+\s+of\s+(\d+)/i);
-    return m ? parseInt(m[1], 10) || 1 : 1;
-  }
-
-  // Fetch every results page for one query so all QPs of a subject list,
-  // even when Koha would only show the first 20.
-  function fetchKohaPages(query, onDone) {
-    const baseUrl = kohaUrl(query);
-
-    if (!chrome.runtime?.id) {
-      window.open(baseUrl, "_blank");
-      onDone([], baseUrl);
-      return;
-    }
-
-    const collected = [];
-    const seen = new Set();
-
-    const loadPage = (offset) => {
-      const url = offset ? `${baseUrl}&offset=${offset}` : baseUrl;
-      chrome.runtime.sendMessage({ action: "FETCH_PYQ", url }, (res) => {
-        if (!res || !res.ok) {
-          onDone(collected, baseUrl);
-          return;
-        }
-        const doc = parseHtml(res.html || "");
-        const pageCount = kohaPageCount(doc);
-        parseKohaResults(doc).forEach((r) => {
-          const id = r.href || r.title;
-          if (!seen.has(id)) {
-            seen.add(id);
-            collected.push(r);
-          }
-        });
-        const nextPage = Math.floor(offset / PYQ_PAGE_SIZE) + 1;
-        if (nextPage < pageCount && nextPage < PYQ_MAX_PAGES) {
-          loadPage(nextPage * PYQ_PAGE_SIZE);
-        } else {
-          onDone(collected, baseUrl);
-        }
-      });
-    };
-    loadPage(0);
-  }
-
-  // Only records the library marks as question papers — stops a title
-  // search from filling the panel with general books (e.g. "Automate the
-  // boring stuff with python"). If nothing at all is marked, keep the
-  // original list rather than showing nothing.
-  function preferQuestionPapers(results) {
-    const qps = results.filter((r) => /question paper/i.test(r.title));
-    return qps.length > 0 ? qps : results;
-  }
-
-  // Try the course-code subject keys first, then the raw code, then the
-  // title. If no query matches the keys, fall back to the best unfiltered
-  // result (flagged so the panel can say so).
   function runPyqSearch(course, onDone) {
     const code = String(course.code || "").trim().toUpperCase();
     const title = String(course.title || "").trim();
     const keys = searchKeysForCode(code);
     const queries = [];
-    keys.forEach((k) => queries.push(`${k})`));
+    keys.forEach((k) => queries.push(k));
     if (code && queries.indexOf(code) === -1) queries.push(code);
     if (title) queries.push(title);
     if (queries.length === 0) {
-      onDone([], "", "", false);
+      onDone([], PYQ_BASE, "", false);
       return;
     }
 
@@ -241,86 +108,42 @@
     const next = () => {
       if (index >= queries.length) {
         if (fallback) onDone(fallback.results, fallback.url, fallback.query, true);
-        else onDone([], kohaUrl(queries[0]), queries[0], false);
+        else onDone([], PYQ_BASE, queries[0], false);
         return;
       }
       const query = queries[index++];
-      fetchKohaPages(query, (results) => {
-        const filtered = preferQuestionPapers(filterBySubjectKeys(results, keys));
-        if (filtered.length > 0) {
-          onDone(filtered, kohaUrl(query), query, false);
-          return;
+      chrome.runtime.sendMessage(
+        { action: "searchLibraryPyqs", query, year: "", subjectName: "" },
+        (res) => {
+          if (!res || !res.ok) {
+            next();
+            return;
+          }
+          const data = res.data || {};
+          const mapped = (data.results || []).map((r) => ({
+            title: r.title,
+            href: r.downloadUrl || "",
+          }));
+          if (mapped.length > 0) {
+            onDone(mapped, PYQ_BASE, query, false);
+            return;
+          }
+          if ((data.results || []).length > 0 && !fallback) {
+            fallback = { results: mapped, url: PYQ_BASE, query };
+          }
+          next();
         }
-        if (results.length > 0 && !fallback) {
-          fallback = { results: preferQuestionPapers(results), url: kohaUrl(query), query };
-        }
-        next();
-      });
+      );
     };
     next();
   }
 
-  /* ───────────── QP view / download ─────────────
-     Koha records link their file relatively ("digital/qp/dl3682.pdf"); that
-     path lives on the PESU digital library host, not on the OPAC server. */
-
-  const LIBRARY_BASE = "http://14.143.33.149";
-  const qpPdfCache = new Map(); // record URL -> direct PDF URL
-
-  function absoluteResourceUrl(href, detailUrl) {
-    const h = String(href || "").trim();
-    if (!h) return "";
-    if (/^https?:/i.test(h)) return h;
-    const clean = h.replace(/^\/+/, "");
-    if (/^digital\//i.test(clean)) return `${LIBRARY_BASE}/${clean}`;
-    try {
-      return new URL(h, detailUrl).href;
-    } catch {
-      return "";
-    }
-  }
-
-  function resourceHref(doc) {
-    if (!doc) return "";
-    const anchors = Array.from(doc.querySelectorAll("a[href]"));
-    const byText = anchors.find((a) => /link to resource/i.test(a.textContent || ""));
-    if (byText) return byText.getAttribute("href") || "";
-    const byPath = anchors.find((a) =>
-      /digital\/[^"'?]*\.pdf/i.test(a.getAttribute("href") || "")
-    );
-    return byPath ? byPath.getAttribute("href") : "";
-  }
-
-  // Fetch the record page once and extract the direct PDF URL.
-  function resolveQpUrl(result, onDone) {
-    const detailUrl = String(result.href || "");
-    if (!detailUrl) {
-      onDone("");
-      return;
-    }
-    if (qpPdfCache.has(detailUrl)) {
-      onDone(qpPdfCache.get(detailUrl));
-      return;
-    }
-    if (!chrome.runtime?.id) {
-      onDone("");
-      return;
-    }
-    chrome.runtime.sendMessage({ action: "FETCH_PYQ", url: detailUrl }, (res) => {
-      if (!res || !res.ok) {
-        onDone("");
-        return;
-      }
-      const url = absoluteResourceUrl(resourceHref(parseHtml(res.html || "")), detailUrl);
-      if (url) qpPdfCache.set(detailUrl, url);
-      onDone(url);
-    });
-  }
+  /* ───────────── QP view / download ───────────── */
 
   function qpFileName(title) {
     const base = String(title || "")
-      .replace(/\[[^\]]*\]/g, " ") // drop "[e resource : question paper]"
-      .replace(/[<>:"/\\|?*]/g, " ") // characters Windows forbids
+      .replace(/\[[^\]]*\]/g, " ")
+      .replace(/[<>:"/\\|?*]/g, " ")
       .replace(/\s+/g, " ")
       .trim()
       .slice(0, 90)
@@ -334,336 +157,321 @@
     btn.style.opacity = pending ? "0.7" : "1";
   }
 
-  // View: open the PDF directly (native viewer); fall back to the record.
   function viewQp(result, btn) {
     setBtn(btn, "…", true);
-    resolveQpUrl(result, (url) => {
-      const target = url || result.href || "";
-      if (!target) {
-        setBtn(btn, "View", false);
-        return;
-      }
-      const done = () => setBtn(btn, "View", false);
-      if (!chrome.runtime?.id) {
-        window.open(target, "_blank");
+    const target = result.href || "";
+    if (!target) {
+      setBtn(btn, "Open", false);
+      return;
+    }
+    const done = () => setBtn(btn, "Open", false);
+    if (!chrome.runtime?.id) {
+      window.open(target, "_blank");
+      done();
+      return;
+    }
+    chrome.runtime.sendMessage(
+      { action: "OPEN_TAB", url: target, fallbackUrl: target },
+      (res) => {
+        if (!res || !res.ok) window.open(target, "_blank");
         done();
-        return;
       }
-      chrome.runtime.sendMessage(
-        { action: "OPEN_TAB", url: target, fallbackUrl: result.href || target },
-        (res) => {
-          if (!res || !res.ok) window.open(target, "_blank");
-          done();
-        }
-      );
-    });
+    );
   }
 
-  // Download: hand the direct URL to the browser's download manager.
   function downloadQp(result, btn) {
     setBtn(btn, "…", true);
-    resolveQpUrl(result, (url) => {
-      if (!url || !chrome.runtime?.id) {
-        // no direct file on record — open the page so it can be saved by hand
-        setBtn(btn, "Download", false);
-        if (result.href) window.open(result.href, "_blank");
-        return;
+    const url = result.href || "";
+    if (!url || !chrome.runtime?.id) {
+      setBtn(btn, "Save", false);
+      if (url) window.open(url, "_blank");
+      return;
+    }
+    const filename = `PESU_QPs/${qpFileName(result.title)}`;
+    chrome.runtime.sendMessage({ action: "DOWNLOAD_URL", url, filename }, (res) => {
+      if (res && res.ok) {
+        setBtn(btn, "Saved", false);
+      } else {
+        setBtn(btn, "Save", false);
+        window.open(url, "_blank");
       }
-      const filename = `PESU_QPs/${qpFileName(result.title)}`;
-      chrome.runtime.sendMessage({ action: "DOWNLOAD_URL", url, filename }, (res) => {
-        if (res && res.ok) {
-          setBtn(btn, "Saved ✓", false);
-        } else {
-          // last resort: the native viewer has its own save button
-          setBtn(btn, "Download", false);
-          window.open(url, "_blank");
-        }
-      });
     });
   }
 
   /* ───────────── UI panel ───────────── */
 
+  const PANEL_STYLE_ID = "pesu-pyq-style";
+  const PANEL_CSS = `
+#pesu-pyq-panel{position:fixed;right:20px;bottom:20px;width:392px;max-width:calc(100vw - 32px);max-height:min(600px,72vh);display:flex;flex-direction:column;background:#fdfdfa;color:#232620;border:1px solid #e2ded2;border-radius:14px;box-shadow:0 1px 2px rgba(35,31,22,.05),0 18px 40px -18px rgba(35,31,22,.32);font:13px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;z-index:2147483647;overflow:hidden;animation:pqp-rise .16s ease-out}
+#pesu-pyq-panel *{box-sizing:border-box}
+@keyframes pqp-rise{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+@keyframes pqp-shimmer{from{background-position:100% 0}to{background-position:-100% 0}}
+@media (prefers-reduced-motion:reduce){#pesu-pyq-panel{animation:none}.pqp-skeleton{animation:none}}
+.pqp-head{display:flex;align-items:flex-start;gap:10px;padding:14px 14px 12px;border-bottom:1px solid #eeeadf;background:#fdfdfa}
+.pqp-head-main{flex:1;min-width:0}
+.pqp-eyebrow{font-size:10px;font-weight:600;letter-spacing:.09em;text-transform:uppercase;color:#9a917e}
+.pqp-title{margin:2px 0 0;font-size:15px;font-weight:600;letter-spacing:-.01em;color:#232620;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pqp-sub{margin:1px 0 0;font-size:11.5px;color:#7b7568;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pqp-head-actions{display:flex;gap:4px;flex:none}
+.pqp-icon{width:28px;height:28px;display:grid;place-items:center;padding:0;border:1px solid transparent;border-radius:8px;background:transparent;color:#8a8475;cursor:pointer;transition:background .12s,color .12s}
+.pqp-icon:hover{background:#f0ece1;color:#3c3a32}
+.pqp-icon:focus-visible{outline:2px solid #b9a87f;outline-offset:1px}
+.pqp-glyph svg{display:block;width:15px;height:15px}
+.pqp-body{flex:1;padding:12px 14px 16px;overflow:auto}
+.pqp-hint{margin:0 0 10px;font-size:12px;color:#7b7568}
+.pqp-grid{display:grid;grid-template-columns:1fr 1fr;gap:7px}
+.pqp-course{display:flex;flex-direction:column;gap:1px;padding:7px 10px;border:1px solid #e5e0d3;border-radius:9px;background:#fff;color:#232620;font:inherit;text-align:left;cursor:pointer;transition:border-color .12s,box-shadow .12s}
+.pqp-course:hover{border-color:#c3b28a;box-shadow:0 1px 3px rgba(35,31,22,.07)}
+.pqp-course:focus-visible{outline:2px solid #b9a87f;outline-offset:1px}
+.pqp-course b{font-size:12px;font-weight:600;letter-spacing:.01em}
+.pqp-course span{overflow:hidden;font-size:11px;color:#8a8475;white-space:nowrap;text-overflow:ellipsis}
+.pqp-search{display:flex;gap:7px;margin-top:12px}
+.pqp-input{flex:1;min-width:0;padding:7px 9px;border:1px solid #e5e0d3;border-radius:8px;background:#fff;color:#232620;font-family:inherit;font-size:12.5px;outline:none}
+.pqp-input::placeholder{color:#a29b8b}
+.pqp-input:focus{border-color:#b9a87f;box-shadow:0 0 0 3px rgba(185,168,127,.18)}
+.pqp-btn{padding:7px 13px;border:1px solid #2f3a2f;border-radius:8px;background:#2f3a2f;color:#f8f6ef;font-family:inherit;font-size:12px;font-weight:600;cursor:pointer;transition:background .12s}
+.pqp-btn:hover{background:#3c4a3c}
+.pqp-btn:focus-visible{outline:2px solid #b9a87f;outline-offset:1px}
+.pqp-count{margin:0 0 2px;font-size:11.5px;color:#8a8475}
+.pqp-item{display:flex;gap:10px;padding:11px 0;border-bottom:1px solid #f0ece1}
+.pqp-item:last-child{padding-bottom:2px;border-bottom:none}
+.pqp-file{flex:none;width:27px;height:34px;display:grid;place-items:center;border:1px solid #e0dacb;border-radius:4px;background:#fff;color:#a89c82;font-size:8.5px;font-weight:700;letter-spacing:.04em}
+.pqp-file--muted{background:#f6f2e8}
+.pqp-item-main{flex:1;min-width:0}
+.pqp-name{display:block;font-size:12.5px;line-height:1.42;color:#33362e;text-decoration:none;cursor:default}
+a.pqp-name{cursor:pointer}
+a.pqp-name:hover{color:#1f4d3a;text-decoration:underline;text-underline-offset:2px}
+.pqp-actions{display:flex;gap:7px;margin-top:6px}
+.pqp-mini{padding:2px 10px;border:1px solid #d9d3c4;border-radius:6px;background:#fff;color:#4d4a3f;font-family:inherit;font-size:11px;font-weight:600;cursor:pointer;transition:background .12s,border-color .12s}
+.pqp-mini:hover{background:#f4f1e8;border-color:#c3b28a}
+.pqp-mini:disabled{opacity:.6;cursor:default}
+.pqp-mini:focus-visible{outline:2px solid #b9a87f;outline-offset:1px}
+.pqp-mini--solid{border-color:#2f3a2f;background:#2f3a2f;color:#f8f6ef}
+.pqp-mini--solid:hover{border-color:#3c4a3c;background:#3c4a3c}
+.pqp-note{margin:0 0 9px;padding:6px 9px;border-left:2px solid #c9a86a;border-radius:0 6px 6px 0;background:#faf6ec;color:#7a6538;font-size:11.5px}
+.pqp-empty{padding:22px 8px;color:#948d7d;font-size:12px;text-align:center}
+.pqp-empty b{display:block;margin-bottom:2px;color:#4d4a3f;font-size:13px;font-weight:600}
+.pqp-skeleton{height:10px;border-radius:4px;background:linear-gradient(90deg,#eee9dd 25%,#f6f2e8 37%,#eee9dd 63%);background-size:400% 100%;animation:pqp-shimmer 1.1s ease-in-out infinite}
+.pqp-link{display:inline-flex;align-items:center;gap:4px;padding:1px 9px;border:1px solid #d9d3c4;border-radius:999px;background:#fffdf7;color:#6b5a33;font-size:11px;font-weight:600;line-height:1.7;text-decoration:none;cursor:pointer;vertical-align:middle;transition:background .12s,border-color .12s,color .12s}
+.pqp-link:hover{border-color:#b9a87f;background:#f6f1e3;color:#4d4021}
+.pqp-link:focus-visible{outline:2px solid #b9a87f;outline-offset:1px}
+`;
+
   let panel = null;
 
+  function ensureStyles() {
+    if (document.getElementById(PANEL_STYLE_ID)) return;
+    const style = document.createElement("style");
+    style.id = PANEL_STYLE_ID;
+    style.textContent = PANEL_CSS;
+    (document.head || document.documentElement).appendChild(style);
+  }
+
+  function h(tag, className, text) {
+    const el = document.createElement(tag);
+    if (className) el.className = className;
+    if (text != null) el.textContent = text;
+    return el;
+  }
+
+  const GLYPHS = {
+    close: '<path d="M5.5 5.5l7 7M12.5 5.5l-7 7"/>',
+    back: '<path d="M10.5 4.5L6 9l4.5 4.5"/><path d="M6 9h6.5"/>',
+  };
+
+  function glyph(name) {
+    const wrap = h("span", "pqp-glyph");
+    wrap.innerHTML =
+      '<svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" ' +
+      'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+      (GLYPHS[name] || "") +
+      "</svg>";
+    return wrap;
+  }
+
+  function iconButton(name, label, onClick) {
+    const btn = h("button", "pqp-icon");
+    btn.type = "button";
+    btn.title = label;
+    btn.setAttribute("aria-label", label);
+    btn.appendChild(glyph(name));
+    btn.addEventListener("click", onClick);
+    return btn;
+  }
+
   function ensurePanel() {
+    ensureStyles();
     if (panel && document.body.contains(panel)) return panel;
-    panel = document.createElement("div");
+    panel = h("div");
     panel.id = "pesu-pyq-panel";
-    Object.assign(panel.style, {
-      position: "fixed",
-      right: "16px",
-      bottom: "60px",
-      width: "440px",
-      maxHeight: "70vh",
-      overflow: "auto",
-      zIndex: "2147483647",
-      background: "#1b1a17",
-      color: "#e7e6e1",
-      border: "1px solid #34363b",
-      borderRadius: "10px",
-      padding: "12px",
-      font: "12.5px/1.4 system-ui, sans-serif",
-      boxShadow: "0 8px 24px rgba(0,0,0,0.45)",
-    });
+    panel.setAttribute("role", "dialog");
+    panel.setAttribute("aria-label", "Question papers");
     (document.body || document.documentElement).appendChild(panel);
     return panel;
+  }
+
+  function panelHeader(opts) {
+    const head = h("div", "pqp-head");
+    const main = h("div", "pqp-head-main");
+    main.appendChild(h("div", "pqp-eyebrow", opts.eyebrow));
+    main.appendChild(h("div", "pqp-title", opts.title));
+    if (opts.subtitle) main.appendChild(h("div", "pqp-sub", opts.subtitle));
+    const actions = h("div", "pqp-head-actions");
+    if (opts.back) actions.appendChild(iconButton("back", "Back to courses", opts.back));
+    actions.appendChild(iconButton("close", "Close", opts.onClose));
+    head.appendChild(main);
+    head.appendChild(actions);
+    return head;
   }
 
   function renderCourseList(courses, onPick) {
     const p = ensurePanel();
     p.innerHTML = "";
-    const header = document.createElement("div");
-    header.style.display = "flex";
-    header.style.justifyContent = "space-between";
-    header.style.alignItems = "center";
-    header.style.marginBottom = "8px";
-    const title = document.createElement("strong");
-    title.textContent = "Courses in this semester";
-    const close = document.createElement("button");
-    close.textContent = "✕";
-    close.style.background = "transparent";
-    close.style.color = "#e7e6e1";
-    close.style.border = "none";
-    close.style.cursor = "pointer";
-    close.style.fontSize = "14px";
-    close.addEventListener("click", () => p.remove());
-    header.appendChild(title);
-    header.appendChild(close);
-    p.appendChild(header);
+    p.appendChild(
+      panelHeader({
+        eyebrow: "Question papers",
+        title: "Pick a course",
+        subtitle: "Searched in the PESU digital library",
+        onClose: () => p.remove(),
+      })
+    );
 
+    const body = h("div", "pqp-body");
     if (!courses || courses.length === 0) {
-      const empty = document.createElement("div");
-      empty.textContent = "No courses detected on this page.";
-      p.appendChild(empty);
-      return;
+      const empty = h("div", "pqp-empty");
+      empty.appendChild(h("b", null, "No courses here"));
+      empty.appendChild(
+        document.createTextNode("Open this from MyCourses, or type a course code below.")
+      );
+      body.appendChild(empty);
+    } else {
+      body.appendChild(
+        h("p", "pqp-hint", "Papers are found by course code, not by title.")
+      );
+      const grid = h("div", "pqp-grid");
+      courses.forEach((c) => {
+        const chip = h("button", "pqp-course");
+        chip.type = "button";
+        chip.title = c.title || c.code;
+        chip.appendChild(h("b", null, c.code || c.title));
+        if (c.code && c.title) chip.appendChild(h("span", null, c.title));
+        chip.addEventListener("click", () => onPick(c));
+        grid.appendChild(chip);
+      });
+      body.appendChild(grid);
     }
 
-    const hint = document.createElement("div");
-    hint.textContent = "Click a course — QPs are searched by its course code:";
-    hint.style.color = "#9a9c9e";
-    hint.style.marginBottom = "6px";
-    p.appendChild(hint);
-
-    const list = document.createElement("div");
-    list.style.display = "flex";
-    list.style.flexWrap = "wrap";
-    list.style.gap = "6px";
-    courses.forEach((c) => {
-      const chip = document.createElement("button");
-      chip.title = c.title || c.code;
-      const label = document.createElement("span");
-      label.textContent = c.code || c.title;
-      label.style.fontWeight = "600";
-      chip.appendChild(label);
-      if (c.code && c.title) {
-        const sub = document.createElement("span");
-        sub.textContent = c.title.length > 30 ? `${c.title.slice(0, 29)}…` : c.title;
-        Object.assign(sub.style, {
-          display: "block",
-          fontWeight: "400",
-          fontSize: "10.5px",
-          opacity: "0.72",
-          marginTop: "2px",
-        });
-        chip.appendChild(sub);
-      }
-      Object.assign(chip.style, {
-        background: "#2a2b2f",
-        color: "#e7e6e1",
-        border: "1px solid #34363b",
-        borderRadius: "6px",
-        padding: "4px 8px",
-        cursor: "pointer",
-        font: "inherit",
-        textAlign: "left",
-      });
-      chip.addEventListener("click", () => onPick(c));
-      list.appendChild(chip);
-    });
-    p.appendChild(list);
-
-    const row = document.createElement("div");
-    row.style.display = "flex";
-    row.style.gap = "6px";
-    row.style.marginTop = "10px";
-    const input = document.createElement("input");
-    input.type = "text";
-    input.placeholder = "Or type a course code (e.g. UE20CS301)";
-    Object.assign(input.style, {
-      flex: "1",
-      padding: "6px",
-      background: "#212226",
-      color: "#e7e6e1",
-      border: "1px solid #34363b",
-      borderRadius: "6px",
-    });
-    const go = document.createElement("button");
-    go.textContent = "Go";
-    Object.assign(go.style, {
-      padding: "6px 10px",
-      background: "#d3a963",
-      color: "#1b1a17",
-      border: "none",
-      borderRadius: "6px",
-      cursor: "pointer",
-      fontWeight: "600",
-    });
-    go.addEventListener("click", () => {
+    const form = h("form", "pqp-search");
+    const input = h("input", "pqp-input");
+    input.type = "search";
+    input.placeholder = "Course code, e.g. UE20CS301";
+    input.setAttribute("aria-label", "Course code");
+    const go = h("button", "pqp-btn", "Search");
+    go.type = "submit";
+    form.appendChild(input);
+    form.appendChild(go);
+    form.addEventListener("submit", (e) => {
+      e.preventDefault();
       const v = input.value.trim();
-      if (!v) return;
-      // A course code (CS301, UE20CS301, UQ26CA641A) is searched by code;
-      // anything else is treated as a title/keyword query.
+      if (!v) {
+        input.focus();
+        return;
+      }
+      // A course code is searched by code; anything else is a keyword query.
       if (COURSE_CODE_SHAPE.test(v)) onPick({ code: v.toUpperCase(), title: "" });
       else onPick({ code: "", title: v });
     });
-    row.appendChild(input);
-    row.appendChild(go);
-    p.appendChild(row);
+    body.appendChild(form);
+    p.appendChild(body);
+  }
+
+  function resultRow(result) {
+    const item = h("div", "pqp-item");
+    item.appendChild(h("div", "pqp-file", "PDF"));
+
+    const main = h("div", "pqp-item-main");
+    // Only link to a real paper file — never send people to the library site.
+    const name = document.createElement(result.href ? "a" : "span");
+    name.className = "pqp-name";
+    name.textContent = result.title;
+    if (result.href) {
+      name.href = result.href;
+      name.target = "_blank";
+      name.rel = "noopener";
+      name.title = "Open this paper";
+    }
+    main.appendChild(name);
+
+    const actions = h("div", "pqp-actions");
+    const open = h("button", "pqp-mini pqp-mini--solid", "Open");
+    open.type = "button";
+    open.addEventListener("click", () => viewQp(result, open));
+    const save = h("button", "pqp-mini", "Save");
+    save.type = "button";
+    save.addEventListener("click", () => downloadQp(result, save));
+    actions.appendChild(open);
+    actions.appendChild(save);
+    main.appendChild(actions);
+
+    item.appendChild(main);
+    return item;
   }
 
   function showResults(course, results, fallbackUrl, query, isFallback) {
     const p = ensurePanel();
     p.innerHTML = "";
-    const header = document.createElement("div");
-    header.style.display = "flex";
-    header.style.justifyContent = "space-between";
-    header.style.alignItems = "center";
-    header.style.marginBottom = "8px";
-    const title = document.createElement("strong");
-    title.textContent = `QPs: ${course.code || query}`;
-    const back = document.createElement("button");
-    back.textContent = "← courses";
-    back.style.background = "transparent";
-    back.style.color = "#9a9c9e";
-    back.style.border = "none";
-    back.style.cursor = "pointer";
-    back.addEventListener("click", () => renderCourseList(detectCourses(), pickCourse));
-    const close = document.createElement("button");
-    close.textContent = "✕";
-    close.style.background = "transparent";
-    close.style.color = "#e7e6e1";
-    close.style.border = "none";
-    close.style.cursor = "pointer";
-    close.style.fontSize = "14px";
-    close.addEventListener("click", () => p.remove());
-    header.appendChild(title);
-    const right = document.createElement("div");
-    right.appendChild(back);
-    right.appendChild(close);
-    header.appendChild(right);
-    p.appendChild(header);
+    p.appendChild(
+      panelHeader({
+        eyebrow: "Question papers",
+        title: course.code || query || "Results",
+        subtitle: course.code && course.title ? course.title : "",
+        back: () => renderCourseList(detectCourses(), pickCourse),
+        onClose: () => p.remove(),
+      })
+    );
 
-    if (course.code && course.title) {
-      const sub = document.createElement("div");
-      sub.textContent = course.title;
-      sub.style.color = "#9a9c9e";
-      sub.style.marginBottom = "6px";
-      p.appendChild(sub);
-    }
+    const body = h("div", "pqp-body");
 
     if (isFallback && query) {
-      const note = document.createElement("div");
-      note.textContent = `No QPs matched the course code — these came from the fallback search for “${query}”.`;
-      note.style.color = "#e0a458";
-      note.style.marginBottom = "6px";
-      p.appendChild(note);
+      body.appendChild(
+        h(
+          "p",
+          "pqp-note",
+          `No exact matches for ${course.code || query} — showing results for “${query}”.`
+        )
+      );
     }
 
     if (!results || results.length === 0) {
-      const empty = document.createElement("div");
-      empty.textContent = "No results parsed. ";
-      const link = document.createElement("a");
-      link.textContent = "Open library search";
-      link.href = fallbackUrl || kohaUrl(query || "");
-      link.target = "_blank";
-      link.style.color = "#d3a963";
-      empty.appendChild(link);
-      p.appendChild(empty);
+      const empty = h("div", "pqp-empty");
+      empty.appendChild(h("b", null, "No papers found"));
+      empty.appendChild(
+        document.createTextNode("The library has no question papers for this course code.")
+      );
+      body.appendChild(empty);
+      p.appendChild(body);
       return;
     }
 
     const allMarked = results.every((r) => /question paper/i.test(r.title));
     if (!allMarked) {
-      const warn = document.createElement("div");
-      warn.textContent = "None of these are marked as question papers — they are general library items.";
-      warn.style.color = "#e0a458";
-      warn.style.marginBottom = "6px";
-      p.appendChild(warn);
+      body.appendChild(
+        h("p", "pqp-note", "These records are not marked as question papers in the library.")
+      );
     }
+    body.appendChild(
+      h(
+        "p",
+        "pqp-count",
+        `${results.length} ${allMarked ? "question paper" : "library record"}` +
+          (results.length === 1 ? "" : "s")
+      )
+    );
 
-    const count = document.createElement("div");
-    count.textContent = allMarked
-      ? `${results.length} question paper(s) found:`
-      : `${results.length} library record(s) found:`;
-    count.style.color = "#9a9c9e";
-    count.style.marginBottom = "6px";
-    p.appendChild(count);
-
-    const list = document.createElement("ul");
-    list.style.listStyle = "none";
-    list.style.padding = "0";
-    list.style.margin = "0";
-    results.forEach((r) => {
-      const li = document.createElement("li");
-      li.style.padding = "6px 0";
-      li.style.borderBottom = "1px solid #2a2b2f";
-      const a = document.createElement("a");
-      a.textContent = r.title;
-      a.href = r.href || fallbackUrl;
-      a.target = "_blank";
-      a.title = "Open the library record";
-      a.style.color = "#d3a963";
-      a.style.textDecoration = "none";
-      li.appendChild(a);
-
-      const actions = document.createElement("div");
-      actions.style.display = "flex";
-      actions.style.gap = "6px";
-      actions.style.marginTop = "5px";
-
-      const viewBtn = document.createElement("button");
-      viewBtn.type = "button";
-      viewBtn.textContent = "View";
-      Object.assign(viewBtn.style, {
-        padding: "2px 10px",
-        background: "#d3a963",
-        color: "#1b1a17",
-        border: "none",
-        borderRadius: "4px",
-        font: "600 11px/1.5 system-ui, sans-serif",
-        cursor: "pointer",
-      });
-      viewBtn.addEventListener("click", (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        viewQp(r, viewBtn);
-      });
-
-      const dlBtn = document.createElement("button");
-      dlBtn.type = "button";
-      dlBtn.textContent = "Download";
-      Object.assign(dlBtn.style, {
-        padding: "2px 10px",
-        background: "transparent",
-        color: "#d3a963",
-        border: "1px solid #d3a963",
-        borderRadius: "4px",
-        font: "600 11px/1.5 system-ui, sans-serif",
-        cursor: "pointer",
-      });
-      dlBtn.addEventListener("click", (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        downloadQp(r, dlBtn);
-      });
-
-      actions.appendChild(viewBtn);
-      actions.appendChild(dlBtn);
-      li.appendChild(actions);
-      list.appendChild(li);
-    });
-    p.appendChild(list);
+    const list = h("div");
+    results.forEach((r) => list.appendChild(resultRow(r)));
+    body.appendChild(list);
+    p.appendChild(body);
   }
 
   function pickCourse(course) {
@@ -673,11 +481,36 @@
     } catch {
       /* ignore */
     }
+
     const p = ensurePanel();
     p.innerHTML = "";
-    const loading = document.createElement("div");
-    loading.textContent = `Fetching QPs for ${label}…`;
-    p.appendChild(loading);
+    p.appendChild(
+      panelHeader({
+        eyebrow: "Question papers",
+        title: label || "Searching",
+        subtitle: course.code && course.title ? course.title : "",
+        onClose: () => p.remove(),
+      })
+    );
+
+    const body = h("div", "pqp-body");
+    body.appendChild(h("p", "pqp-count", `Searching the library for ${label}…`));
+    for (let i = 0; i < 3; i++) {
+      const row = h("div", "pqp-item");
+      row.appendChild(h("div", "pqp-file pqp-file--muted"));
+      const main = h("div", "pqp-item-main");
+      const line1 = h("div", "pqp-skeleton");
+      line1.style.width = "84%";
+      const line2 = h("div", "pqp-skeleton");
+      line2.style.width = "42%";
+      line2.style.marginTop = "8px";
+      main.appendChild(line1);
+      main.appendChild(line2);
+      row.appendChild(main);
+      body.appendChild(row);
+    }
+    p.appendChild(body);
+
     runPyqSearch(course, (results, url, query, isFallback) =>
       showResults(course, results, url, query, isFallback)
     );
@@ -695,24 +528,14 @@
 
       // Put the link in the Action cell (last td) to avoid row click navigation.
       const cells = row.querySelectorAll("td");
-      const actionCell = cells.length >= 5 ? cells[cells.length - 1] : cells[cells.length - 1];
+      const actionCell = cells[cells.length - 1];
       if (!actionCell) return;
 
       const link = document.createElement("a");
+      link.className = "pqp-link";
       link.textContent = "PYQs";
       link.href = "#";
       link.title = code ? `Question papers for ${code}` : `Question papers for ${title}`;
-      Object.assign(link.style, {
-        display: "inline-block",
-        padding: "2px 8px",
-        background: "#d3a963",
-        color: "#1b1a17",
-        borderRadius: "4px",
-        textDecoration: "none",
-        fontSize: "11px",
-        fontWeight: "600",
-        cursor: "pointer",
-      });
       link.addEventListener("click", (e) => {
         e.preventDefault();
         e.stopPropagation();
@@ -723,38 +546,6 @@
       link.addEventListener("mousedown", (e) => e.stopPropagation());
       actionCell.appendChild(link);
     });
-  }
-
-  /* ───────────── floating button ───────────── */
-
-  function injectPyqButton() {
-    if (document.getElementById("pesu-pyq-btn")) return;
-
-    const btn = document.createElement("button");
-    btn.id = "pesu-pyq-btn";
-    btn.type = "button";
-    btn.textContent = "PYQs";
-    btn.title = "Browse previous-year question papers by course";
-    Object.assign(btn.style, {
-      position: "fixed",
-      right: "16px",
-      bottom: "16px",
-      zIndex: "2147483647",
-      padding: "8px 12px",
-      border: "none",
-      borderRadius: "8px",
-      background: "#1b1a17",
-      color: "#e7e6e1",
-      font: "600 12px/1.2 system-ui, sans-serif",
-      cursor: "pointer",
-      boxShadow: "0 4px 12px rgba(0,0,0,0.35)",
-    });
-
-    btn.addEventListener("click", () => {
-      renderCourseList(detectCourses(), pickCourse);
-    });
-
-    (document.body || document.documentElement).appendChild(btn);
   }
 
   /* ───────────── update notifications ───────────── */
@@ -830,7 +621,7 @@
   /* ───────────── wire up ───────────── */
 
   function run() {
-    injectPyqButton();
+    ensureStyles();
     injectInlinePyqLinks();
     checkForUpdates();
   }

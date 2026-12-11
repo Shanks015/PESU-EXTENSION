@@ -13,6 +13,29 @@ chrome.runtime.onInstalled.addListener(() => {
   });
 });
 
+import { searchLibraryPyqs, openLibraryPyq, downloadLibraryPyq } from './libraryPyq.js';
+
+// When the extension is reloaded/updated, content scripts already injected in
+// open tabs keep running the old code (and often behave like a stale build).
+// Reloading those tabs makes sure the freshly registered scripts take over.
+function reloadPesuTabs() {
+  try {
+    chrome.tabs.query({ url: ["https://*.pesuacademy.com/*", "https://pesuacademy.com/*"] }, (tabs) => {
+      (tabs || []).forEach((tab) => {
+        try {
+          chrome.tabs.reload(tab.id);
+        } catch {
+          /* ignore */
+        }
+      });
+    });
+  } catch {
+    /* ignore */
+  }
+}
+chrome.runtime.onInstalled.addListener(reloadPesuTabs);
+chrome.runtime.onStartup.addListener(reloadPesuTabs);
+
 chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   if (request.action === "OPEN_TAB") {
     const openTab = (url, done) => {
@@ -88,16 +111,633 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     return true;
   }
 
-  if (request.action === "FETCH_PYQ") {
+  // The course downloader uses pdf-lib and JSZip only when the user actually
+  // downloads, so the 600 KB of libraries is not paid on every page load.
+  if (request.action === "ENSURE_PACK_LIBS") {
+    const tabId = sender.tab && sender.tab.id;
+    if (typeof tabId !== "number") {
+      sendResponse({ ok: false, error: "No tab to inject into" });
+      return false;
+    }
+    const target = { tabId };
+    if (typeof sender.frameId === "number") target.frameIds = [sender.frameId];
+    try {
+      chrome.scripting.executeScript(
+        { target, files: ["lib/pdf-lib.min.js", "lib/jszip.min.js"] },
+        () => {
+          const error = chrome.runtime.lastError;
+          sendResponse({ ok: !error, error: error && error.message });
+        }
+      );
+    } catch (err) {
+      sendResponse({ ok: false, error: err.message || String(err) });
+    }
+    return true;
+  }
+
+  // Fallback for when a content-script fetch of a redirected signed file is
+  // still refused by CORS: the worker is not subject to the page's CORS rules.
+  if (request.action === "FETCH_COURSE_FILE") {
+    const MAX_BYTES = 12 * 1024 * 1024;
     (async () => {
       try {
-        const response = await fetch(request.url, { method: "GET" });
-        const text = await response.text();
-        sendResponse({ ok: true, html: text, status: response.status });
+        if (!request.url) throw new Error("No file URL");
+        const response = await fetch(request.url, {
+          credentials: "include",
+          redirect: "follow",
+        });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+
+        const declared = Number(response.headers.get("Content-Length") || 0);
+        if (declared && declared > MAX_BYTES) {
+          sendResponse({ ok: false, error: "FILE_TOO_LARGE", size: declared });
+          return;
+        }
+
+        const buffer = await response.arrayBuffer();
+        if (buffer.byteLength > MAX_BYTES) {
+          sendResponse({ ok: false, error: "FILE_TOO_LARGE", size: buffer.byteLength });
+          return;
+        }
+
+        sendResponse({
+          ok: true,
+          data: Array.from(new Uint8Array(buffer)),
+          contentType: response.headers.get("Content-Type") || "",
+          contentDisposition: response.headers.get("Content-Disposition") || "",
+        });
       } catch (err) {
         sendResponse({ ok: false, error: err.message || String(err) });
       }
     })();
     return true;
   }
+
+  if (request.action === "searchLibraryPyqs") {
+    searchLibraryPyqs({ query: request.query, year: request.year, subjectName: request.subjectName })
+      .then((data) => sendResponse({ ok: true, data }))
+      .catch((err) => sendResponse({ ok: false, error: err.message || String(err) }));
+    return true;
+  }
+
+  if (request.action === "openLibraryPyq") {
+    openLibraryPyq(request.paper || {})
+      .then((data) => sendResponse({ ok: true, data }))
+      .catch((err) => sendResponse({ ok: false, error: err.message || String(err) }));
+    return true;
+  }
+
+  if (request.action === "downloadLibraryPyq") {
+    downloadLibraryPyq(request.paper || {})
+      .then((data) => sendResponse({ ok: true, data }))
+      .catch((err) => sendResponse({ ok: false, error: err.message || String(err) }));
+    return true;
+  }
+
+  if (request.action === "PESU_ATT_GET_STATE") {
+    handlePesuAttGetState(request)
+      .then((res) => sendResponse(res))
+      .catch((err) => sendResponse({ ok: false, error: err.message || String(err) }));
+    return true;
+  }
+
+  if (request.action === "PESU_ATT_LOGIN_PASSWORD") {
+    handlePesuAttLoginPassword(request)
+      .then((res) => sendResponse(res))
+      .catch((err) => sendResponse({ ok: false, error: err.message || String(err) }));
+    return true;
+  }
+
+  if (request.action === "PESU_ATT_LOGIN_AND_PREFETCH") {
+    handlePesuAttLoginAndPrefetch(request)
+      .then((res) => sendResponse(res))
+      .catch((err) => sendResponse({ ok: false, error: err.message || String(err) }));
+    return true;
+  }
+
+  if (request.action === "PESU_ATT_OTP_SEND") {
+    handlePesuAttOtpSend(request)
+      .then((res) => sendResponse(res))
+      .catch((err) => sendResponse({ ok: false, error: err.message || String(err) }));
+    return true;
+  }
+
+  if (request.action === "PESU_ATT_OTP_VERIFY") {
+    handlePesuAttOtpVerify(request)
+      .then((res) => sendResponse(res))
+      .catch((err) => sendResponse({ ok: false, error: err.message || String(err) }));
+    return true;
+  }
+
+  if (request.action === "PESU_ATT_LOGOUT") {
+    handlePesuAttLogout()
+      .then((res) => sendResponse(res))
+      .catch((err) => sendResponse({ ok: false, error: err.message || String(err) }));
+    return true;
+  }
+
+  if (request.action === "PESU_ATT_FETCH_LIST") {
+    handlePesuAttFetchList(request)
+      .then((res) => sendResponse(res))
+      .catch((err) => sendResponse({ ok: false, error: err.message || String(err) }));
+    return true;
+  }
+
+  if (request.action === "PESU_ATT_FETCH_SUBJECT_REPORT") {
+    handlePesuAttFetchSubjectReport(request)
+      .then((res) => sendResponse(res))
+      .catch((err) => sendResponse({ ok: false, error: err.message || String(err) }));
+    return true;
+  }
+
+  if (request.action === "PESU_ATT_FETCH_ALL_REPORTS") {
+    handlePesuAttFetchAllReports(request)
+      .then((res) => sendResponse(res))
+      .catch((err) => sendResponse({ ok: false, error: err.message || String(err) }));
+    return true;
+  }
+
 });
+
+/* ───────────── PESU Mobile Day-to-Day Attendance API ───────────── */
+
+const PESU_API_ORIGIN = "https://www.pesuacademy.com";
+const PESU_ATT_AUTH_KEY = "pesuMobileAuth";
+const PESU_ATT_CACHE_KEY = "pesuDailyAttCache";
+const PESU_ATT_CACHE_TTL_MS = 3 * 60 * 1000;
+const PESU_ATT_MAX_CACHED_SEMESTERS = 10;
+
+function attStorageGet(key) {
+  return new Promise((resolve) => {
+    chrome.storage.local.get({ [key]: null }, (res) => resolve(res ? res[key] : null));
+  });
+}
+
+function attStorageSet(key, value) {
+  return new Promise((resolve) => {
+    chrome.storage.local.set({ [key]: value }, () => resolve());
+  });
+}
+
+function attStorageRemove(keys) {
+  return new Promise((resolve) => {
+    chrome.storage.local.remove(keys, () => resolve());
+  });
+}
+
+function decodeJwtExpMs(token) {
+  try {
+    const part = String(token || "").split(".")[1];
+    if (!part) return 0;
+    const b64 = part.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((part.length + 3) % 4);
+    const payload = JSON.parse(atob(b64));
+    return payload && typeof payload.exp === "number" ? payload.exp * 1000 : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function sanitizeMobileUser(raw) {
+  if (!raw || typeof raw !== "object") return {};
+  return {
+    userId: raw.userId || "",
+    loginId: raw.loginId || "",
+    name: raw.name || "",
+    className: raw.className || "",
+    sectionName: raw.sectionName || "",
+    program: raw.program || "",
+    branch: raw.branch || "",
+    programId: raw.programId ?? "",
+    classId: raw.classId ?? "",
+    batchClass: raw.batchClass != null ? String(raw.batchClass) : "",
+    classBatchSection: raw.classBatchSection != null ? String(raw.classBatchSection) : "",
+    usertype: raw.usertype != null ? String(raw.usertype) : "2",
+    userRoleId: raw.userRoleId != null ? String(raw.userRoleId) : "3",
+    instId: raw.instId ?? 1,
+    serverMode: raw.serverMode ?? 0,
+    phone: raw.phone || "",
+    email: raw.email || "",
+  };
+}
+
+async function pesuPostForm(path, fields, { token = "", includeCookies = false } = {}) {
+  const fd = new FormData();
+  for (const [k, v] of Object.entries(fields || {})) {
+    if (v !== undefined && v !== null) fd.append(k, String(v));
+  }
+  const headers = { Accept: "application/json, text/plain, */*" };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  const res = await fetch(PESU_API_ORIGIN + path, {
+    method: "POST",
+    headers,
+    credentials: includeCookies ? "include" : "omit",
+    body: fd,
+  });
+  const text = await res.text();
+  let json = null;
+  try {
+    json = text ? JSON.parse(text) : null;
+  } catch {
+    json = null;
+  }
+  return { status: res.status, text, json };
+}
+
+async function resolveAttendanceMenuIds(token, user) {
+  const fallback = { attMenuId: "11106", coursesMenuId: "11100" };
+  try {
+    const res = await pesuPostForm(
+      "/MAcademy/mobile/dispatcher",
+      {
+        action: 27,
+        mode: 13,
+        appId: 7,
+        userTypeId: user?.usertype || "2",
+        roleId: user?.userRoleId || "3",
+      },
+      { token }
+    );
+    if (!Array.isArray(res.json)) return fallback;
+    const att =
+      res.json.find((m) => /^attendance$/i.test(String(m.MenuName || "").trim()) && m.MenuType === 2) ||
+      res.json.find((m) => /attendance/i.test(String(m.MenuName || "")));
+    const courses =
+      res.json.find((m) => /^my courses$/i.test(String(m.MenuName || "").trim()) && m.MenuType === 2) ||
+      res.json.find((m) => /my courses/i.test(String(m.MenuName || "")));
+    return {
+      attMenuId: att?.FeatureMasterId ? String(att.FeatureMasterId) : fallback.attMenuId,
+      coursesMenuId: courses?.FeatureMasterId ? String(courses.FeatureMasterId) : fallback.coursesMenuId,
+    };
+  } catch {
+    return fallback;
+  }
+}
+
+async function persistMobileSession(loginJson) {
+  const user = sanitizeMobileUser(loginJson.mobileJsonObject);
+  const accessToken = loginJson.accessToken;
+  const menus = await resolveAttendanceMenuIds(accessToken, user);
+  const expMs =
+    decodeJwtExpMs(accessToken) ||
+    Date.now() + Number(loginJson.accessTokenExpiryMinutes || 30) * 60 * 1000;
+  const auth = {
+    accessToken,
+    refreshToken: loginJson.refreshToken || "",
+    accessTokenExpiresAt: expMs,
+    user,
+    attMenuId: menus.attMenuId,
+    coursesMenuId: menus.coursesMenuId,
+    updatedAt: Date.now(),
+  };
+  await attStorageSet(PESU_ATT_AUTH_KEY, auth);
+  return auth;
+}
+
+async function tryRefreshMobileToken(auth) {
+  if (!auth?.refreshToken) return null;
+  try {
+    const res = await fetch(PESU_API_ORIGIN + "/MAcademy/mobile/mobilelogin/refresh", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      credentials: "omit",
+      body: JSON.stringify({ refreshToken: auth.refreshToken }),
+    });
+    if (!res.ok) return null;
+    const json = await res.json();
+    if (!json?.accessToken) return null;
+    const nextAuth = {
+      ...auth,
+      accessToken: json.accessToken,
+      refreshToken: json.refreshToken || auth.refreshToken,
+      accessTokenExpiresAt:
+        decodeJwtExpMs(json.accessToken) ||
+        Date.now() + Number(json.accessTokenExpiryMinutes || 30) * 60 * 1000,
+      updatedAt: Date.now(),
+    };
+    await attStorageSet(PESU_ATT_AUTH_KEY, nextAuth);
+    return nextAuth;
+  } catch {
+    return null;
+  }
+}
+
+function isTokenExpiredResponse(res) {
+  if (!res) return false;
+  if (res.status === 401) return true;
+  if (res.json && Number(res.json.status) === 401) return true;
+  if (res.json && /token expired|unauthorized/i.test(String(res.json.message || ""))) return true;
+  return false;
+}
+
+async function callDispatcherAuthenticated(auth, fields) {
+  let activeAuth = auth;
+  if (!activeAuth?.accessToken) {
+    return { expired: true, auth: activeAuth, res: null };
+  }
+  if (activeAuth.accessTokenExpiresAt && Date.now() >= activeAuth.accessTokenExpiresAt - 15000) {
+    const refreshed = await tryRefreshMobileToken(activeAuth);
+    if (refreshed) activeAuth = refreshed;
+  }
+  let res = await pesuPostForm("/MAcademy/mobile/dispatcher", fields, { token: activeAuth.accessToken });
+  if (isTokenExpiredResponse(res)) {
+    const refreshed = await tryRefreshMobileToken(activeAuth);
+    if (refreshed) {
+      activeAuth = refreshed;
+      res = await pesuPostForm("/MAcademy/mobile/dispatcher", fields, { token: activeAuth.accessToken });
+    }
+    if (isTokenExpiredResponse(res)) {
+      return { expired: true, auth: activeAuth, res };
+    }
+  }
+  return { expired: false, auth: activeAuth, res };
+}
+
+function attCacheKeyFor(auth, batchClassId) {
+  const loginId = auth?.user?.loginId || auth?.user?.userId || "default";
+  const bc = batchClassId || auth?.user?.batchClass || "default";
+  return `${loginId}::${bc}`;
+}
+
+async function readAttCacheEntry(cacheKey) {
+  const all = (await attStorageGet(PESU_ATT_CACHE_KEY)) || {};
+  return all[cacheKey] || null;
+}
+
+async function writeAttCacheEntry(cacheKey, updater) {
+  const all = (await attStorageGet(PESU_ATT_CACHE_KEY)) || {};
+  const next = updater(all[cacheKey] || { fetchedAt: 0, listData: null, subjects: {} });
+  next.fetchedAt = Date.now();
+  all[cacheKey] = next;
+  const keys = Object.keys(all);
+  if (keys.length > PESU_ATT_MAX_CACHED_SEMESTERS) {
+    keys
+      .sort((a, b) => (all[a]?.fetchedAt || 0) - (all[b]?.fetchedAt || 0))
+      .slice(0, keys.length - PESU_ATT_MAX_CACHED_SEMESTERS)
+      .forEach((k) => delete all[k]);
+  }
+  await attStorageSet(PESU_ATT_CACHE_KEY, all);
+  return next;
+}
+
+async function handlePesuAttGetState(request) {
+  const auth = await attStorageGet(PESU_ATT_AUTH_KEY);
+  if (!auth?.accessToken) {
+    return { ok: true, connected: false, expired: false, user: null, cached: null };
+  }
+  const cacheKey = attCacheKeyFor(auth, request?.batchClassId);
+  const cached = await readAttCacheEntry(cacheKey);
+  const expired = auth.accessTokenExpiresAt ? Date.now() >= auth.accessTokenExpiresAt - 10000 : false;
+  return {
+    ok: true,
+    connected: true,
+    expired,
+    user: auth.user,
+    attMenuId: auth.attMenuId || "11106",
+    cached,
+  };
+}
+
+async function handlePesuAttLoginPassword(request) {
+  const username = String(request?.username || "").trim();
+  const password = String(request?.password || "");
+  if (!username || !password) {
+    return { ok: false, error: "Please enter both SRN/Username and password." };
+  }
+  const res = await pesuPostForm("/MAcademy/mobile/mobilelogin/auth", {
+    userName: username,
+    password,
+    j_appId: "YES",
+    instId: "1,6,7,14,12",
+  });
+  const data = res.json;
+  if (!data?.accessToken || !data?.mobileJsonObject) {
+    const msg =
+      data?.mobileJsonObject?.errorMessage ||
+      data?.statusDescription ||
+      data?.message ||
+      (res.status === 401 ? "Invalid UserId or Password." : `Sign in failed (${res.status}).`);
+    return { ok: false, error: msg };
+  }
+  const auth = await persistMobileSession(data);
+  return { ok: true, connected: true, expired: false, user: auth.user, attMenuId: auth.attMenuId };
+}
+
+async function handlePesuAttLoginAndPrefetch(request) {
+  const loginRes = await handlePesuAttLoginPassword(request);
+  if (!loginRes.ok) return loginRes;
+  await handlePesuAttFetchAllReports({
+    batchClassId: loginRes.user?.batchClass || "",
+    semIndexVal: 0,
+    forceRefresh: true,
+  });
+  return loginRes;
+}
+
+async function handlePesuAttOtpSend(request) {
+  const value = String(request?.value || "").trim();
+  const loginType = String(request?.loginType || (/^\S+@\S+$/.test(value) ? "2" : "1"));
+  if (!value) return { ok: false, error: "Please enter your mobile number or email." };
+
+  const capRes = await pesuPostForm("/MAcademy/authUser/generateLoginCaptcha", {}, { includeCookies: true });
+  const captcha = capRes.json?.CAPTCHA;
+  if (!captcha) {
+    return { ok: false, error: "Could not obtain login captcha from PESU Academy." };
+  }
+
+  const sendRes = await pesuPostForm(
+    "/MAcademy/authUser/sendLoginOtpFourDigitOtp",
+    {
+      getValue: value,
+      generateCaptcha: captcha,
+      enteredCaptcha: captcha,
+      loginType,
+    },
+    { includeCookies: true }
+  );
+  const body = sendRes.json;
+  if (sendRes.status !== 200 || (body && body.status && Number(body.status) >= 400)) {
+    return { ok: false, error: body?.message || `Failed to send OTP (${sendRes.status}).` };
+  }
+  return {
+    ok: true,
+    loginType,
+    message: body?.message || "4-digit OTP sent.",
+  };
+}
+
+async function handlePesuAttOtpVerify(request) {
+  const value = String(request?.value || "").trim();
+  const otp = String(request?.otp || "").trim();
+  const loginType = String(request?.loginType || (/^\S+@\S+$/.test(value) ? "2" : "1"));
+  if (!value || !otp) return { ok: false, error: "Please enter both mobile/email and the 4-digit OTP." };
+
+  const res = await pesuPostForm(
+    "/MAcademy/authUser/verifyLoginOtp",
+    { getValue: value, loginType, enteredOtp: otp },
+    { includeCookies: true }
+  );
+  const data = res.json;
+  if (!data?.accessToken || !data?.mobileJsonObject) {
+    const msg =
+      data?.mobileJsonObject?.errorMessage ||
+      data?.statusDescription ||
+      data?.message ||
+      "Invalid or expired OTP.";
+    return { ok: false, error: msg };
+  }
+  const auth = await persistMobileSession(data);
+  return { ok: true, connected: true, expired: false, user: auth.user, attMenuId: auth.attMenuId };
+}
+
+async function handlePesuAttLogout() {
+  await attStorageRemove([PESU_ATT_AUTH_KEY, PESU_ATT_CACHE_KEY]);
+  return { ok: true };
+}
+
+async function fetchAttendanceListInternal(auth, batchClassId, semIndexVal) {
+  const bc = batchClassId ? String(batchClassId) : auth.user?.batchClass;
+  if (!bc) return { ok: false, error: "Missing batchClassId." };
+  const menuCandidates = Array.from(new Set([auth.attMenuId, "11106", "11100"].filter(Boolean)));
+  let activeAuth = auth;
+  let lastRes = null;
+
+  for (const menuId of menuCandidates) {
+    const call = await callDispatcherAuthenticated(activeAuth, {
+      action: 18,
+      mode: 6,
+      batchClassId: bc,
+      semIndexVal: semIndexVal ?? 0,
+      randomNum: Math.random().toFixed(6),
+      menuId,
+    });
+    activeAuth = call.auth;
+    if (call.expired) {
+      return { ok: false, code: "SESSION_EXPIRED", error: "Session expired. Please sign in again to sync." };
+    }
+    lastRes = call.res;
+    if (lastRes?.json && Array.isArray(lastRes.json.ATTENDANCE_LIST)) {
+      if (menuId !== activeAuth.attMenuId) {
+        activeAuth = { ...activeAuth, attMenuId: menuId };
+        await attStorageSet(PESU_ATT_AUTH_KEY, activeAuth);
+      }
+      return { ok: true, auth: activeAuth, data: lastRes.json };
+    }
+  }
+  const msg = lastRes?.json?.message || `Unexpected response fetching attendance list (${lastRes?.status || "?"}).`;
+  return { ok: false, error: msg };
+}
+
+async function fetchSubjectReportInternal(auth, { subjectId, batchClassId, classBatchSectionId, idType, subjectInfo }) {
+  const bc = batchClassId ? String(batchClassId) : auth.user?.batchClass;
+  const cbs = classBatchSectionId ? String(classBatchSectionId) : auth.user?.classBatchSection;
+  const menuId = auth.attMenuId || "11106";
+  const call = await callDispatcherAuthenticated(auth, {
+    action: 18,
+    mode: 16,
+    subjectId,
+    batchClassId: bc,
+    classBatchSectionId: cbs || "",
+    idType: idType ?? 1,
+    subjectInfo: subjectInfo || "",
+    randomNum: Math.random().toFixed(6),
+    menuId,
+  });
+  if (call.expired) {
+    return { ok: false, code: "SESSION_EXPIRED", error: "Session expired. Please sign in again to sync." };
+  }
+  if (!Array.isArray(call.res?.json)) {
+    const msg = call.res?.json?.message || `Failed to load detailed report (${call.res?.status || "?"}).`;
+    return { ok: false, error: msg };
+  }
+  return { ok: true, rows: call.res.json };
+}
+
+async function handlePesuAttFetchList(request) {
+  const auth = await attStorageGet(PESU_ATT_AUTH_KEY);
+  const cacheKey = attCacheKeyFor(auth, request?.batchClassId);
+  const cached = await readAttCacheEntry(cacheKey);
+  if (!auth?.accessToken) {
+    return { ok: false, code: "NOT_CONNECTED", error: "Not signed in.", cached };
+  }
+  if (!request?.forceRefresh && cached?.listData && Date.now() - cached.fetchedAt < PESU_ATT_CACHE_TTL_MS) {
+    return { ok: true, listData: cached.listData, subjects: cached.subjects || {}, fetchedAt: cached.fetchedAt, fromCache: true };
+  }
+  const out = await fetchAttendanceListInternal(auth, request?.batchClassId, request?.semIndexVal);
+  if (!out.ok) {
+    return { ...out, cached };
+  }
+  const nextCache = await writeAttCacheEntry(cacheKey, (prev) => ({
+    ...prev,
+    listData: out.data,
+  }));
+  return { ok: true, listData: out.data, subjects: nextCache.subjects || {}, fetchedAt: nextCache.fetchedAt };
+}
+
+async function handlePesuAttFetchSubjectReport(request) {
+  const auth = await attStorageGet(PESU_ATT_AUTH_KEY);
+  const cacheKey = attCacheKeyFor(auth, request?.batchClassId);
+  const cached = await readAttCacheEntry(cacheKey);
+  const sidKey = String(request?.subjectId || "");
+  if (!sidKey) return { ok: false, error: "Missing subjectId." };
+  if (!auth?.accessToken) {
+    return { ok: false, code: "NOT_CONNECTED", error: "Not signed in.", rows: cached?.subjects?.[sidKey] || null };
+  }
+  if (!request?.forceRefresh && cached?.subjects?.[sidKey] && Date.now() - cached.fetchedAt < PESU_ATT_CACHE_TTL_MS) {
+    return { ok: true, rows: cached.subjects[sidKey], fetchedAt: cached.fetchedAt, fromCache: true };
+  }
+  const out = await fetchSubjectReportInternal(auth, request);
+  if (!out.ok) {
+    return { ...out, rows: cached?.subjects?.[sidKey] || null };
+  }
+  const nextCache = await writeAttCacheEntry(cacheKey, (prev) => ({
+    ...prev,
+    subjects: { ...(prev.subjects || {}), [sidKey]: out.rows },
+  }));
+  return { ok: true, rows: out.rows, fetchedAt: nextCache.fetchedAt };
+}
+
+async function handlePesuAttFetchAllReports(request) {
+  const auth = await attStorageGet(PESU_ATT_AUTH_KEY);
+  const cacheKey = attCacheKeyFor(auth, request?.batchClassId);
+  const cached = await readAttCacheEntry(cacheKey);
+  if (!auth?.accessToken) {
+    return { ok: false, code: "NOT_CONNECTED", error: "Not signed in.", cached };
+  }
+  const listOut = await fetchAttendanceListInternal(auth, request?.batchClassId, request?.semIndexVal);
+  if (!listOut.ok) {
+    return { ...listOut, cached };
+  }
+  const activeAuth = listOut.auth;
+  const listData = listOut.data;
+  const subjectsList = listData.ATTENDANCE_LIST || [];
+  const studentSubjects = listData.STUDENT_SUBJECTS || [];
+  const reports = {};
+
+  await Promise.all(
+    subjectsList.map(async (subj) => {
+      const match = studentSubjects.find((s) => String(s.SubjectId) === String(subj.SubjectId));
+      const rep = await fetchSubjectReportInternal(activeAuth, {
+        subjectId: subj.SubjectId,
+        batchClassId: match?.BatchClassId || request?.batchClassId || activeAuth.user?.batchClass,
+        classBatchSectionId: match?.ClassBatchSectionId || activeAuth.user?.classBatchSection,
+        idType: subj.IdType ?? 1,
+        subjectInfo: `${subj.SubjectCode || ""} - ${subj.SubjectName || ""}`,
+      });
+      if (rep.ok) {
+        reports[String(subj.SubjectId)] = rep.rows;
+      }
+    })
+  );
+
+  const nextCache = await writeAttCacheEntry(cacheKey, (prev) => ({
+    ...prev,
+    listData,
+    subjects: { ...(prev.subjects || {}), ...reports },
+  }));
+  return {
+    ok: true,
+    listData: nextCache.listData,
+    subjects: nextCache.subjects,
+    fetchedAt: nextCache.fetchedAt,
+  };
+}

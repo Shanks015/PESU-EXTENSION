@@ -1,0 +1,22 @@
+[
+  {
+    "id": 1,
+    "priority": 1,
+    "action": {
+      "type": "modifyHeaders",
+      "responseHeaders": [
+        { "header": "Access-Control-Allow-Origin", "operation": "set", "value": "*" },
+        {
+          "header": "Access-Control-Expose-Headers",
+          "operation": "set",
+          "value": "Content-Disposition, Content-Length, Content-Type"
+        }
+      ]
+    },
+    "condition": {
+      "requestDomains": ["files.pesuacademy.com"],
+      "initiatorDomains": ["pesuacademy.com", "www.pesuacademy.com"],
+      "resourceTypes": ["xmlhttprequest"]
+    }
+  }
+]
