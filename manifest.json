@@ -48,9 +48,22 @@
         "https://*.pesuacademy.com/*"
       ],
       "js": [
+        "darkBoot.js"
+      ],
+      "all_frames": true,
+      "run_at": "document_start"
+    },
+    {
+      "matches": [
+        "https://www.pesuacademy.com/*",
+        "https://pesuacademy.com/*",
+        "https://*.pesuacademy.com/*"
+      ],
+      "js": [
         "naming.js",
         "attendance.js",
         "attendanceDaily.js",
+        "assignments.js",
         "content.js",
         "features.js",
         "courseFiles.js",

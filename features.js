@@ -258,6 +258,30 @@ a.pqp-name:hover{color:#1f4d3a;text-decoration:underline;text-underline-offset:2
 `;
 
   let panel = null;
+  let searchSeq = 0;
+
+  function closePanel() {
+    searchSeq++;
+    if (panel && panel.parentNode) panel.remove();
+    panel = null;
+  }
+
+  document.addEventListener(
+    "mousedown",
+    (e) => {
+      if (!panel || !document.contains(panel)) return;
+      if (panel.contains(e.target)) return;
+      if (e.target && e.target.closest && e.target.closest(".pqp-link")) return;
+      closePanel();
+    },
+    true
+  );
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && panel && document.contains(panel)) {
+      closePanel();
+    }
+  });
 
   function ensureStyles() {
     if (document.getElementById(PANEL_STYLE_ID)) return;
@@ -332,7 +356,7 @@ a.pqp-name:hover{color:#1f4d3a;text-decoration:underline;text-underline-offset:2
         eyebrow: "Question papers",
         title: "Pick a course",
         subtitle: "Searched in the PESU digital library",
-        onClose: () => p.remove(),
+        onClose: closePanel,
       })
     );
 
@@ -426,7 +450,7 @@ a.pqp-name:hover{color:#1f4d3a;text-decoration:underline;text-underline-offset:2
         title: course.code || query || "Results",
         subtitle: course.code && course.title ? course.title : "",
         back: () => renderCourseList(detectCourses(), pickCourse),
-        onClose: () => p.remove(),
+        onClose: closePanel,
       })
     );
 
@@ -482,6 +506,7 @@ a.pqp-name:hover{color:#1f4d3a;text-decoration:underline;text-underline-offset:2
       /* ignore */
     }
 
+    const seq = ++searchSeq;
     const p = ensurePanel();
     p.innerHTML = "";
     p.appendChild(
@@ -489,7 +514,7 @@ a.pqp-name:hover{color:#1f4d3a;text-decoration:underline;text-underline-offset:2
         eyebrow: "Question papers",
         title: label || "Searching",
         subtitle: course.code && course.title ? course.title : "",
-        onClose: () => p.remove(),
+        onClose: closePanel,
       })
     );
 
@@ -511,9 +536,10 @@ a.pqp-name:hover{color:#1f4d3a;text-decoration:underline;text-underline-offset:2
     }
     p.appendChild(body);
 
-    runPyqSearch(course, (results, url, query, isFallback) =>
-      showResults(course, results, url, query, isFallback)
-    );
+    runPyqSearch(course, (results, url, query, isFallback) => {
+      if (seq !== searchSeq || !panel || !document.contains(panel)) return;
+      showResults(course, results, url, query, isFallback);
+    });
   }
 
   /* ───────────── inline PYQ links on course rows ───────────── */

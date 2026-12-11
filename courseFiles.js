@@ -23,9 +23,9 @@
     { id: "3", label: "Notes" },
     { id: "5", label: "Assignments" },
     { id: "6", label: "QB" },
-    { id: "4", label: "QA" },
-    { id: "7", label: "MCQs" },
-    { id: "8", label: "References" },
+    { id: "7", label: "QA" },
+    { id: "8", label: "MCQs" },
+    { id: "9", label: "References" },
   ];
 
   const DEFAULT_TYPE_IDS = {
@@ -33,9 +33,9 @@
     Notes: "3",
     Assignments: "5",
     QB: "6",
-    QA: "4",
-    MCQs: "7",
-    References: "8",
+    QA: "7",
+    MCQs: "8",
+    References: "9",
   };
 
   const TYPE_LABEL_BY_ID = {};
@@ -334,8 +334,9 @@
     const dom = readDomCourse();
     let courseId =
       dom.subjectId || readCourseIdFromUrl() || readCourseIdFromPage();
+    const domSubType = (document.querySelector("#subType, input[name='subType']") || {}).value;
     let units = [];
-    let subType = "3";
+    let subType = cleanId(domSubType) || "3";
     let source = "dom";
 
     if (courseId) {
@@ -465,6 +466,7 @@
 
       const blob = [
         el.getAttribute("onclick"),
+        el.getAttribute("data-url"),
         el.getAttribute("data-type"),
         el.getAttribute("data-id"),
         el.getAttribute("data-content-type"),
@@ -474,9 +476,11 @@
         .filter(Boolean)
         .join(" ");
       const match =
-        blob.match(/(?:handle\w*|content\w*)\s*\([^)]*?['"](\d)['"]/) ||
-        blob.match(/(?:data-type|data-id|data-content-type|contenttype)\s*=\s*["']?(\d)/i);
-      if (match && /^[2-8]$/.test(match[1])) map[label] = match[1];
+        blob.match(/6403\/60\/(\d+)/) ||
+        blob.match(/contentType[_-]?(\d+)/i) ||
+        blob.match(/(?:handle\w*|content\w*)\s*\([^)]*?['"](\d+)['"]/) ||
+        blob.match(/(?:data-type|data-id|data-content-type)\s*=\s*["']?(\d+)/i);
+      if (match && /^[2-9]$/.test(match[1])) map[label] = match[1];
     });
 
     return map;
@@ -521,13 +525,84 @@
     return cls.name || "Course file";
   }
 
-  function parseLinks(html, cls, typeId) {
+  function parseMcqQuestions(doc) {
+    const mcqRoot = doc.getElementById("courseMaterialMCQs");
+    if (!mcqRoot) return [];
+    const sets = Array.from(mcqRoot.querySelectorAll(".qstn-elem-set"));
+    const questions = [];
+
+    sets.forEach((qEl, idx) => {
+      const serial = cleanText((qEl.querySelector(".qstn-serial") || {}).textContent) || `${idx + 1})`;
+      const contentEl = qEl.querySelector(".qstn-content");
+      const question = cleanText(contentEl ? contentEl.textContent : "");
+      if (!question) return;
+
+      const options = [];
+      let sib = qEl.nextElementSibling;
+      while (sib && !sib.classList.contains("qstn-elem-set")) {
+        const labels = sib.querySelectorAll("label");
+        labels.forEach((lbl) => {
+          const inp = lbl.querySelector('input[type="radio"], input[type="checkbox"]');
+          if (!inp) return;
+          const clone = lbl.cloneNode(true);
+          clone.querySelectorAll("input").forEach((n) => n.remove());
+          const optText = cleanText(clone.textContent);
+          if (!optText) return;
+          const isCorrect = /^true$/i.test(String(inp.getAttribute("value") || "").trim());
+          options.push({ text: optText, correct: isCorrect });
+        });
+        sib = sib.nextElementSibling;
+      }
+
+      questions.push({ serial, question, options });
+    });
+
+    return questions;
+  }
+
+  function mcqFingerprint(questions) {
+    const joined = questions
+      .map((q) => q.question.toLowerCase())
+      .sort()
+      .join("\n");
+    let hash = 2166136261;
+    for (let i = 0; i < joined.length; i++) {
+      hash ^= joined.charCodeAt(i);
+      hash = Math.imul(hash, 16777619);
+    }
+    return `${questions.length}_${(hash >>> 0).toString(36)}`;
+  }
+
+  function isIgnoredLinkHost(url) {
+    return /cdnjs\.cloudflare\.com|fonts\.googleapis\.com|fonts\.gstatic\.com|bootstrapcdn\.com|code\.jquery\.com/i.test(
+      url
+    );
+  }
+
+  function parseLinks(html, cls, typeId, labelOverride, unit) {
+    if (typeId === "1" || typeId === "10") return { items: [], media: [], links: [] };
     if (isLoginPage(html)) throw new Error(SESSION_MESSAGE);
     const doc = parseHtml(html);
     const items = [];
     const media = [];
+    const links = [];
     const seen = new Set();
-    const typeLabel = TYPE_LABEL_BY_ID[typeId] || "Files";
+    const seenLinks = new Set();
+    const typeLabel = labelOverride || TYPE_LABEL_BY_ID[typeId] || "Files";
+
+    const addLink = (rawUrl, el, kind) => {
+      const url = absoluteUrl(rawUrl);
+      if (!url || isIgnoredLinkHost(url) || seenLinks.has(url)) return;
+      seenLinks.add(url);
+      const title = elementTitle(el, cls);
+      links.push({
+        title,
+        url,
+        kind: kind || (isMediaUrl(url) ? "Video/audio" : "External link"),
+        className: cls.name,
+        classNo: cls.classNo,
+      });
+    };
 
     const add = (rawUrl, el) => {
       const url = absoluteUrl(rawUrl);
@@ -536,6 +611,7 @@
       const title = elementTitle(el, cls);
       if (isMediaUrl(url)) {
         media.push({ title, url });
+        addLink(url, el, "Video/audio");
         return;
       }
       items.push({
@@ -551,7 +627,7 @@
       });
     };
 
-    doc.querySelectorAll("[onclick], a[href], iframe[src]").forEach((el) => {
+    doc.querySelectorAll("[onclick], a[href], iframe[src], video[src], audio[src], source[src]").forEach((el) => {
       const onclick = el.getAttribute("onclick") || "";
       const href = el.getAttribute("href") || "";
       const src = el.getAttribute("src") || "";
@@ -568,19 +644,69 @@
         return;
       }
 
-      if (onclick.includes("downloadslidecoursedoc")) {
-        const frame = onclick.match(/loadIframe\s*\(\s*['"]([^'"]+)['"]/);
-        if (frame) {
-          add(frame[1].split("#")[0], el);
-          return;
-        }
+      const extCall = onclick.match(/openExternalContent\s*\(\s*['"]([^'"]+)['"]/);
+      if (extCall) {
+        addLink(extCall[1], el, "External link");
+        return;
       }
 
-      if (href) add(href.split("#")[0], el);
-      if (src) add(src.split("#")[0], el);
+      const frame = onclick.match(/loadIframe\s*\(\s*['"]([^'"]+)['"]/);
+      if (frame) {
+        const targetUrl = frame[1].split("#")[0];
+        if (isFileUrl(absoluteUrl(targetUrl))) add(targetUrl, el);
+        else addLink(targetUrl, el);
+        return;
+      }
+
+      if (href) {
+        const cleanHref = href.split("#")[0];
+        const absHref = absoluteUrl(cleanHref);
+        if (absHref && isFileUrl(absHref)) {
+          add(cleanHref, el);
+        } else if (
+          absHref &&
+          !/^(#|javascript:)/i.test(href.trim()) &&
+          el.closest(".tab-content, .content-type-area, .coursecontentnotes, .link-preview")
+        ) {
+          addLink(cleanHref, el);
+        }
+      }
+      if (src) {
+        const cleanSrc = src.split("#")[0];
+        const absSrc = absoluteUrl(cleanSrc);
+        if (absSrc && isFileUrl(absSrc)) {
+          add(cleanSrc, el);
+        } else if (
+          absSrc &&
+          (el.matches("video, audio, source") ||
+            el.closest(".tab-content, .content-type-area, .coursecontentnotes"))
+        ) {
+          addLink(cleanSrc, el);
+        }
+      }
     });
 
-    return { items, media };
+    const mcqQuestions = parseMcqQuestions(doc);
+    if (mcqQuestions.length) {
+      const unitScope = cleanId(cls.unitId || (unit && unit.id) || cls.id);
+      const fp = mcqFingerprint(mcqQuestions);
+      const unitTitle = cleanText((unit && unit.name) || cls.name || "Unit");
+      items.push({
+        url: `pesu-mcq://${unitScope}/${fp}`,
+        title: `${unitTitle} MCQs`,
+        syntheticMcqs: mcqQuestions,
+        unitName: unitTitle,
+        classId: cls.id,
+        className: cls.name,
+        classNo: cls.classNo,
+        subjectId: cls.subjectId,
+        unitId: unitScope,
+        typeId,
+        typeLabel,
+      });
+    }
+
+    return { items, media, links };
   }
 
   /* ───────────── scan ───────────── */
@@ -588,10 +714,14 @@
   async function scanSelection(ctx, units, labels, callbacks, shouldCancel) {
     const hooks = callbacks || {};
     const typeMap = pageTypeMap();
+    const labelById = Object.assign({}, TYPE_LABEL_BY_ID);
     const typeIds = [];
     labels.forEach((label) => {
       const id = typeMap[label] || DEFAULT_TYPE_IDS[label];
-      if (id && typeIds.indexOf(id) === -1) typeIds.push(id);
+      if (id && id !== "1" && id !== "10") {
+        labelById[id] = label;
+        if (typeIds.indexOf(id) === -1) typeIds.push(id);
+      }
     });
 
     const prepared = [];
@@ -620,21 +750,39 @@
       totalRequests += entry.classes.length * typeIds.length;
     });
 
+    const SCAN_CONCURRENCY = 4;
     let done = 0;
     let found = 0;
     for (const entry of prepared) {
       const seenUrls = new Set();
+      const seenLinkKeys = new Set();
       const byType = new Map();
-      typeIds.forEach((id) => byType.set(id, []));
+      const linksByType = new Map();
+      typeIds.forEach((id) => {
+        byType.set(id, []);
+        linksByType.set(id, []);
+      });
 
+      const tasks = [];
       for (const cls of entry.classes) {
         for (const typeId of typeIds) {
+          tasks.push({ cls, typeId });
+        }
+      }
+
+      const taskResults = new Array(tasks.length);
+      let cursor = 0;
+      const scanWorker = async () => {
+        while (cursor < tasks.length) {
           if (shouldCancel && shouldCancel()) throw cancelledError();
+          const idx = cursor++;
+          const { cls, typeId } = tasks[idx];
+          const typeLabel = labelById[typeId] || TYPE_LABEL_BY_ID[typeId] || typeId;
           if (hooks.onRequest) {
             hooks.onRequest({
               unit: entry.unit,
               className: cls.name,
-              typeLabel: TYPE_LABEL_BY_ID[typeId] || "",
+              typeLabel,
               done,
               total: totalRequests,
               found,
@@ -649,36 +797,70 @@
               id: typeId,
               unitid: cls.id,
             });
-            const parsed = parseLinks(text, cls, typeId);
-            parsed.items.forEach((item) => {
-              if (seenUrls.has(item.url)) return;
-              seenUrls.add(item.url);
-              byType.get(typeId).push(item);
-              found++;
-            });
-            parsed.media.forEach((item) => {
-              entry.failures.push({
-                label: `${cls.name} · ${item.title}`,
-                reason: "Video/media link skipped",
-                soft: true,
-              });
-            });
+            taskResults[idx] = { parsed: parseLinks(text, cls, typeId, typeLabel, entry.unit), cls, typeId, typeLabel };
           } catch (err) {
             if ((err.message || "").indexOf("session has expired") >= 0) throw err;
-            entry.failures.push({
-              label: `${cls.name} · ${TYPE_LABEL_BY_ID[typeId] || typeId}`,
-              reason: err.message || String(err),
-            });
+            taskResults[idx] = { error: err, cls, typeId, typeLabel };
           }
 
           done++;
-          await sleep(170);
+          if (cursor < tasks.length) await sleep(15);
         }
+      };
+
+      await Promise.all(
+        Array.from({ length: Math.min(SCAN_CONCURRENCY, tasks.length || 1) }, scanWorker)
+      );
+
+      // Apply parsed items/links in exact class order so output & dedup stay deterministic
+      for (const res of taskResults) {
+        if (!res) continue;
+        if (res.error) {
+          entry.failures.push({
+            label: `${res.cls.name} · ${res.typeLabel}`,
+            reason: res.error.message || String(res.error),
+          });
+          continue;
+        }
+        res.parsed.items.forEach((item) => {
+          if (seenUrls.has(item.url)) return;
+          seenUrls.add(item.url);
+          byType.get(res.typeId).push(item);
+          found++;
+        });
+        (res.parsed.links || []).forEach((lnk) => {
+          const linkKey = `${res.typeId}:${lnk.url}`;
+          if (seenLinkKeys.has(linkKey)) return;
+          seenLinkKeys.add(linkKey);
+          linksByType.get(res.typeId).push(lnk);
+        });
       }
+
+      const unitTitle = cleanText((entry.unit && entry.unit.name) || "Unit");
+      typeIds.forEach((id) => {
+        const unitLinks = linksByType.get(id) || [];
+        if (unitLinks.length) {
+          const typeLabel = labelById[id] || TYPE_LABEL_BY_ID[id] || id;
+          byType.get(id).push({
+            url: `pesu-links://${cleanId(entry.unit.id || unitTitle)}/${id}`,
+            title: "Links",
+            syntheticLinks: unitLinks,
+            unitName: unitTitle,
+            classId: "",
+            className: unitTitle,
+            classNo: "",
+            subjectId: ctx.subjectId || ctx.courseId || "",
+            unitId: cleanId(entry.unit.id),
+            typeId: id,
+            typeLabel,
+          });
+          found++;
+        }
+      });
 
       entry.groups = typeIds.map((id) => ({
         typeId: id,
-        typeLabel: TYPE_LABEL_BY_ID[id] || id,
+        typeLabel: labelById[id] || TYPE_LABEL_BY_ID[id] || id,
         items: byType.get(id) || [],
       }));
     }
@@ -716,17 +898,74 @@
     });
   }
 
-  async function ensureLibs() {
-    if (window.PDFLib && window.JSZip) return;
-    const response = await sendMessage({ action: "ENSURE_PACK_LIBS" });
+  async function ensureScriptGroup(readyFn, action, label) {
+    if (readyFn()) return;
+    const response = await sendMessage({ action });
     if (!response.ok) {
-      throw new Error(response.error || "Could not load the PDF/ZIP helpers");
+      throw new Error(response.error || `Could not load ${label}`);
     }
-    for (let i = 0; i < 40 && (!window.PDFLib || !window.JSZip); i++) {
+    for (let i = 0; i < 40 && !readyFn(); i++) {
       await sleep(50);
     }
-    if (!window.PDFLib || !window.JSZip) {
-      throw new Error("The PDF/ZIP helpers did not finish loading. Reload the page and retry.");
+    if (!readyFn()) {
+      throw new Error(`${label} did not finish loading. Reload the page and retry.`);
+    }
+  }
+
+  async function ensureLibs() {
+    await ensureScriptGroup(() => Boolean(window.PDFLib && window.JSZip), "ENSURE_PACK_LIBS", "the PDF/ZIP helpers");
+  }
+
+  async function ensurePdfJs() {
+    await ensureScriptGroup(() => Boolean(window.pdfjsLib), "ENSURE_PDFJS_LIB", "the PDF decryption helper");
+  }
+
+  async function mergeEncryptedPdfViaPdfJs(bytes, target, shouldCancel) {
+    await ensurePdfJs();
+    const copy = new Uint8Array(bytes.slice(0));
+    const loadingTask = window.pdfjsLib.getDocument({ data: copy, disableWorker: true });
+    const pdfDoc = await loadingTask.promise;
+    const canvas = document.createElement("canvas");
+    const ctx = canvas.getContext("2d", { alpha: false });
+    let count = 0;
+
+    try {
+      for (let p = 1; p <= pdfDoc.numPages; p++) {
+        if (shouldCancel && shouldCancel()) throw cancelledError();
+        const page = await pdfDoc.getPage(p);
+        const baseVp = page.getViewport({ scale: 1 });
+        const scale = Math.min(
+          1.5,
+          1360 / Math.max(baseVp.width, 1),
+          Math.max(1.15, 1100 / Math.max(baseVp.width, 1))
+        );
+        const renderVp = page.getViewport({ scale });
+        canvas.width = Math.max(1, Math.round(renderVp.width));
+        canvas.height = Math.max(1, Math.round(renderVp.height));
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+        await page.render({ canvasContext: ctx, viewport: renderVp }).promise;
+        page.cleanup();
+
+        const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.82));
+        if (!blob) throw new Error("Could not encode decrypted page");
+        const jpgBuf = await blob.arrayBuffer();
+        const img = await target.embedJpg(jpgBuf);
+        const outPage = target.addPage([baseVp.width, baseVp.height]);
+        outPage.drawImage(img, { x: 0, y: 0, width: baseVp.width, height: baseVp.height });
+        count++;
+        if (p % 6 === 0) await sleep(0);
+      }
+      return count;
+    } finally {
+      canvas.width = 0;
+      canvas.height = 0;
+      try {
+        await pdfDoc.destroy();
+      } catch {
+        /* ignore cleanup errors */
+      }
     }
   }
 
@@ -834,10 +1073,35 @@
     if (header.indexOf("ID3") === 0 || (bytesView[0] === 0xff && bytesView[1] === 0xfb))
       return { ext: ".mp3", isPdf: false, isMedia: true };
 
+    if (/^text\/csv/i.test(mime)) return { ext: hintedExt || ".csv", isPdf: false };
     if (/^text\/plain/i.test(mime)) return { ext: hintedExt || ".txt", isPdf: false };
     if (/^application\/json/i.test(mime)) return { ext: hintedExt || ".json", isPdf: false };
     if (/^image\//i.test(mime)) return { ext: hintedExt || ".img", isPdf: false };
     if (hintedExt) return { ext: hintedExt, isPdf: false };
+
+    // PESU serves extensionless CSV/txt datasets as application/octet-stream without filenames
+    if (bytesView.length > 0) {
+      const sampleLen = Math.min(4096, bytesView.length);
+      let printable = 0;
+      let hasNul = false;
+      for (let i = 0; i < sampleLen; i++) {
+        const b = bytesView[i];
+        if (b === 0) {
+          hasNul = true;
+          break;
+        }
+        if ((b >= 32 && b <= 126) || b === 9 || b === 10 || b === 13 || b >= 128) printable++;
+      }
+      if (!hasNul && printable / sampleLen >= 0.95) {
+        const lines = header.slice(0, sampleLen).split(/\r?\n/).filter((l) => l.trim());
+        if (lines.length >= 2) {
+          const c0 = (lines[0].match(/,/g) || []).length;
+          const c1 = (lines[1].match(/,/g) || []).length;
+          if (c0 >= 1 && c0 === c1) return { ext: ".csv", isPdf: false };
+        }
+        return { ext: ".txt", isPdf: false };
+      }
+    }
 
     return { ext: ".bin", isPdf: false };
   }
@@ -856,7 +1120,161 @@
     };
   }
 
+  function toWinAnsi(raw) {
+    return String(raw == null ? "" : raw)
+      .replace(/[\u2018\u2019]/g, "'")
+      .replace(/[\u201C\u201D]/g, '"')
+      .replace(/[\u2013\u2014]/g, "-")
+      .replace(/\u2192/g, "->")
+      .replace(/\u2264/g, "<=")
+      .replace(/\u2265/g, ">=")
+      .replace(/\u2260/g, "!=")
+      .replace(/\u00D7/g, "x")
+      .replace(/\u00F7/g, "/")
+      .replace(/[^\x20-\x7E\xA0-\xFF]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+
+  function wrapPdfText(text, font, fontSize, maxWidth) {
+    const clean = toWinAnsi(text);
+    if (!clean) return [""];
+    const words = clean.split(" ");
+    const lines = [];
+    let current = "";
+    for (const word of words) {
+      const candidate = current ? `${current} ${word}` : word;
+      if (font.widthOfTextAtSize(candidate, fontSize) <= maxWidth) {
+        current = candidate;
+      } else {
+        if (current) lines.push(current);
+        if (font.widthOfTextAtSize(word, fontSize) <= maxWidth) {
+          current = word;
+        } else {
+          let chunk = "";
+          for (const ch of word) {
+            if (font.widthOfTextAtSize(chunk + ch, fontSize) > maxWidth && chunk) {
+              lines.push(chunk);
+              chunk = ch;
+            } else {
+              chunk += ch;
+            }
+          }
+          current = chunk;
+        }
+      }
+    }
+    if (current) lines.push(current);
+    return lines.length ? lines : [""];
+  }
+
+  async function renderMcqPdfBytes(item) {
+    await ensureLibs();
+    const { PDFDocument, StandardFonts, rgb } = window.PDFLib;
+    const pdf = await PDFDocument.create();
+    const fontRegular = await pdf.embedFont(StandardFonts.Helvetica);
+    const fontBold = await pdf.embedFont(StandardFonts.HelveticaBold);
+
+    const pageW = 595.28;
+    const pageH = 841.89;
+    const margin = 44;
+    const maxW = pageW - margin * 2;
+    const black = rgb ? rgb(0.08, 0.09, 0.11) : undefined;
+    const muted = rgb ? rgb(0.38, 0.41, 0.45) : undefined;
+    const green = rgb ? rgb(0.06, 0.45, 0.22) : undefined;
+
+    let page = pdf.addPage([pageW, pageH]);
+    let y = pageH - margin;
+
+    const ensureSpace = (needed) => {
+      if (y - needed < margin) {
+        page = pdf.addPage([pageW, pageH]);
+        y = pageH - margin;
+      }
+    };
+
+    const title = toWinAnsi(`${item.unitName || item.className || "Course"} - MCQs (${item.syntheticMcqs.length} Questions)`);
+    for (const line of wrapPdfText(title, fontBold, 14, maxW)) {
+      ensureSpace(20);
+      page.drawText(line, { x: margin, y, size: 14, font: fontBold, color: black });
+      y -= 20;
+    }
+    y -= 6;
+
+    const letters = "abcdefghijklmnopqrstuvwxyz";
+    item.syntheticMcqs.forEach((q, qi) => {
+      const qNum = `${qi + 1}.`;
+      const qLines = wrapPdfText(`${qNum} ${q.question}`, fontBold, 10.5, maxW);
+      const estHeight = qLines.length * 14 + (q.options || []).length * 14 + 10;
+      if (estHeight < pageH - margin * 2) {
+        ensureSpace(Math.min(estHeight, 90));
+      }
+      for (const line of qLines) {
+        ensureSpace(15);
+        page.drawText(line, { x: margin, y, size: 10.5, font: fontBold, color: black });
+        y -= 14;
+      }
+      y -= 2;
+
+      (q.options || []).forEach((opt, oi) => {
+        const prefix = `(${letters[oi] || String(oi + 1)})`;
+        const suffix = opt.correct ? "  [Correct]" : "";
+        const optFont = opt.correct ? fontBold : fontRegular;
+        const optColor = opt.correct ? green : muted;
+        const optLines = wrapPdfText(`${prefix} ${opt.text}${suffix}`, optFont, 10, maxW - 14);
+        for (const line of optLines) {
+          ensureSpace(14);
+          page.drawText(line, { x: margin + 14, y, size: 10, font: optFont, color: optColor });
+          y -= 13.5;
+        }
+      });
+
+      y -= 8;
+    });
+
+    const out = await pdf.save();
+    return out.buffer.slice(out.byteOffset, out.byteOffset + out.byteLength);
+  }
+
+  function formatLinksTextBytes(item) {
+    const unitTitle = cleanText(item.unitName || item.className || "Course");
+    const typeLabel = cleanText(item.typeLabel || "Links");
+    const links = item.syntheticLinks || [];
+    const lines = [
+      `${unitTitle} - ${typeLabel} (${links.length} link${links.length === 1 ? "" : "s"})`,
+      "============================================================",
+      "",
+    ];
+    links.forEach((lnk, idx) => {
+      lines.push(`${idx + 1}. ${cleanText(lnk.title || "Link")}`);
+      if (lnk.kind) lines.push(`   Type: ${cleanText(lnk.kind)}`);
+      if (lnk.className) lines.push(`   Class: ${cleanText(lnk.className)}`);
+      lines.push(`   URL: ${String(lnk.url || "").trim()}`);
+      lines.push("");
+    });
+    const encoded = new TextEncoder().encode(lines.join("\n"));
+    return encoded.buffer.slice(encoded.byteOffset, encoded.byteOffset + encoded.byteLength);
+  }
+
   async function fetchFileBytes(item) {
+    if (item && Array.isArray(item.syntheticMcqs)) {
+      const bytes = await renderMcqPdfBytes(item);
+      return {
+        bytes,
+        contentType: "application/pdf",
+        disposition: "",
+      };
+    }
+
+    if (item && Array.isArray(item.syntheticLinks)) {
+      const bytes = formatLinksTextBytes(item);
+      return {
+        bytes,
+        contentType: "text/plain; charset=utf-8",
+        disposition: 'attachment; filename="Links.txt"',
+      };
+    }
+
     let lastError = null;
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
@@ -989,6 +1407,35 @@
     });
 
     const total = allItems.length;
+    const PREFETCH_AHEAD = 3;
+    const itemIndexMap = new Map();
+    allItems.forEach((entry, idx) => itemIndexMap.set(entry.item, idx));
+    const prefetchMap = new Map();
+
+    const startPrefetchWindow = (fromIndex) => {
+      if (shouldCancel && shouldCancel()) return;
+      let queued = 0;
+      for (let k = fromIndex + 1; k < allItems.length && queued < PREFETCH_AHEAD; k++) {
+        const nextItem = allItems[k].item;
+        if (nextItem.syntheticMcqs || nextItem.syntheticLinks) continue;
+        if (!prefetchMap.has(nextItem)) {
+          const p = fetchFileBytes(nextItem).catch((err) => ({ __prefetchErr: err }));
+          prefetchMap.set(nextItem, p);
+        }
+        queued++;
+      }
+    };
+
+    const getFileBytesPipelined = async (item) => {
+      const idx = itemIndexMap.get(item);
+      if (typeof idx === "number") startPrefetchWindow(idx);
+      const pending = prefetchMap.get(item);
+      if (!pending) return fetchFileBytes(item);
+      prefetchMap.delete(item);
+      const result = await pending;
+      if (result && result.__prefetchErr) throw result.__prefetchErr;
+      return result;
+    };
     const tooLarge = () => {
       const err = new Error(
         `This selection is larger than ${Math.round(MAX_BYTES / (1024 * 1024))} MB. Pick fewer units or files.`
@@ -1002,15 +1449,32 @@
       if (fetchedBytes > MAX_BYTES) throw tooLarge();
     };
 
-    const originalsAdd = (unit, index, group, title, bytes, ext) => {
+    const originalsAdd = (unit, index, group, title, bytes, ext, opts) => {
       const name = uniquePath(
         `Originals/${unitFolderName(unit, index)}/${sanitizeName(group.typeLabel, "Files", 24)}/${sanitizeName(title, "file", 70)}${ext}`,
         usedPaths
       );
       zip.file(name, bytes);
       originals.push(name);
-      originalMeta.push({ path: name, unit, index, group, title, ext });
+      originalMeta.push({
+        path: name,
+        unit,
+        index,
+        group,
+        title,
+        ext,
+        keepInOriginals: Boolean(opts && opts.keepInOriginals),
+      });
       zipEntries.push(name);
+    };
+
+    const saveMediaLinkAsText = (unit, index, group, item) => {
+      const bytes = formatLinksTextBytes({
+        unitName: unit.name,
+        typeLabel: group.typeLabel,
+        syntheticLinks: [{ title: item.title, url: item.url, kind: "Video/audio", className: item.className }],
+      });
+      originalsAdd(unit, index, group, `${item.title}_link`, bytes, ".txt", { keepInOriginals: true });
     };
 
     // When a merge selection contained no usable PDFs, rebuild the already
@@ -1021,20 +1485,24 @@
       const rebuiltUsed = new Set();
       const counters = new Map();
       for (const meta of originalMeta) {
-        const key = `${meta.index}:${meta.group.typeId}`;
-        const number = (counters.get(key) || 0) + 1;
-        counters.set(key, number);
         const bytes = await zip.file(meta.path).async("uint8array");
-        const path = uniquePath(
-          makeZipPath(
-            meta.unit,
-            meta.index,
-            meta.group.typeLabel,
-            fileNameFor(number, meta.title, meta.ext)
-          ),
-          rebuiltUsed
-        );
-        rebuilt.file(path, bytes);
+        const targetPath = meta.keepInOriginals
+          ? uniquePath(meta.path, rebuiltUsed)
+          : (() => {
+              const key = `${meta.index}:${meta.group.typeId}`;
+              const number = (counters.get(key) || 0) + 1;
+              counters.set(key, number);
+              return uniquePath(
+                makeZipPath(
+                  meta.unit,
+                  meta.index,
+                  meta.group.typeLabel,
+                  fileNameFor(number, meta.title, meta.ext)
+                ),
+                rebuiltUsed
+              );
+            })();
+        rebuilt.file(targetPath, bytes);
       }
       const blob = await rebuilt.generateAsync({ type: "blob", compression: "STORE" });
       const part = courseParts();
@@ -1060,18 +1528,24 @@
           let number = 0;
           for (const item of group.items) {
             if (shouldCancel && shouldCancel()) throw cancelledError();
-            number++;
             try {
-              const file = await fetchFileBytes(item);
+              const file = await getFileBytesPipelined(item);
               track(file.bytes);
               const detected = detectFile(file.bytes, file.disposition, item.title, file.contentType);
-              const path = uniquePath(
-                makeZipPath(entry.unit, i, group.typeLabel, fileNameFor(number, item.title, detected.ext)),
-                usedPaths
-              );
-              zip.file(path, file.bytes);
-              zipEntries.push(path);
-              if (detected.isPdf) pdfCount++;
+              if (item.syntheticLinks) {
+                originalsAdd(entry.unit, i, group, item.title, file.bytes, ".txt", { keepInOriginals: true });
+              } else if (detected.isMedia) {
+                saveMediaLinkAsText(entry.unit, i, group, item);
+              } else {
+                number++;
+                const path = uniquePath(
+                  makeZipPath(entry.unit, i, group.typeLabel, fileNameFor(number, item.title, detected.ext)),
+                  usedPaths
+                );
+                zip.file(path, file.bytes);
+                zipEntries.push(path);
+                if (detected.isPdf) pdfCount++;
+              }
             } catch (err) {
               if (isFatal(err)) throw err;
               failures.push({ label: `${item.className} · ${item.title}`, reason: err.message || String(err) });
@@ -1086,7 +1560,6 @@
                 bytesSoFar: fetchedBytes,
               });
             }
-            await sleep(90);
           }
         }
       }
@@ -1105,12 +1578,18 @@
           for (const item of group.items) {
             if (shouldCancel && shouldCancel()) throw cancelledError();
             try {
-              const file = await fetchFileBytes(item);
+              const file = await getFileBytesPipelined(item);
               track(file.bytes);
               const detected = detectFile(file.bytes, file.disposition, item.title, file.contentType);
 
               if (!detected.isPdf) {
-                originalsAdd(entry.unit, i, group, item.title, file.bytes, detected.ext);
+                if (detected.isMedia) {
+                  saveMediaLinkAsText(entry.unit, i, group, item);
+                } else {
+                  originalsAdd(entry.unit, i, group, item.title, file.bytes, detected.ext, {
+                    keepInOriginals: Boolean(item.syntheticLinks),
+                  });
+                }
                 fetchDone++;
                 if (cb.onFile) {
                   cb.onFile({ done: fetchDone, total, item, unit: entry.unit, bytesSoFar: fetchedBytes });
@@ -1120,8 +1599,9 @@
 
               const target = singleDoc || docs.get(`${i}:${group.typeId}`);
               try {
+                // Avoid ignoreEncryption in PDFDocument.load - pdf-lib copies
+                // ciphertext streams undecrypted, turning merged locked slides white.
                 const source = await PDFDocument.load(file.bytes, {
-                  ignoreEncryption: true,
                   updateMetadata: false,
                 });
                 const pages = await target.copyPages(source, source.getPageIndices());
@@ -1129,11 +1609,26 @@
                 pdfCount++;
                 pdfPages += pages.length;
               } catch (mergeError) {
-                originalsAdd(entry.unit, i, group, item.title, file.bytes, ".pdf");
-                failures.push({
-                  label: `${item.className} · ${item.title}`,
-                  reason: "Could not merge this PDF; kept the original",
-                });
+                if (/encrypt/i.test(String(mergeError && mergeError.message))) {
+                  try {
+                    const decryptedPages = await mergeEncryptedPdfViaPdfJs(file.bytes, target, shouldCancel);
+                    pdfCount++;
+                    pdfPages += decryptedPages;
+                  } catch (decryptErr) {
+                    if (isFatal(decryptErr)) throw decryptErr;
+                    originalsAdd(entry.unit, i, group, item.title, file.bytes, ".pdf");
+                    failures.push({
+                      label: `${item.className} · ${item.title}`,
+                      reason: "Could not decrypt/merge this PDF; kept the original",
+                    });
+                  }
+                } else {
+                  originalsAdd(entry.unit, i, group, item.title, file.bytes, ".pdf");
+                  failures.push({
+                    label: `${item.className} · ${item.title}`,
+                    reason: "Could not merge this PDF; kept the original",
+                  });
+                }
               }
             } catch (err) {
               if (isFatal(err)) throw err;
@@ -1143,7 +1638,6 @@
             if (cb.onFile) {
               cb.onFile({ done: fetchDone, total, item, unit: entry.unit, bytesSoFar: fetchedBytes });
             }
-            await sleep(90);
           }
 
           if (mode === "byUnitType") {
@@ -1268,6 +1762,7 @@
       parseUnits,
       parseClasses,
       parseLinks,
+      parseMcqQuestions,
       parseDomClassLinks,
       pageTypeMap,
       detectFile,

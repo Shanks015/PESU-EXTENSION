@@ -111,9 +111,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     return true;
   }
 
-  // The course downloader uses pdf-lib and JSZip only when the user actually
-  // downloads, so the 600 KB of libraries is not paid on every page load.
-  if (request.action === "ENSURE_PACK_LIBS") {
+  function injectTabScripts(sender, files, sendResponse) {
     const tabId = sender.tab && sender.tab.id;
     if (typeof tabId !== "number") {
       sendResponse({ ok: false, error: "No tab to inject into" });
@@ -122,17 +120,25 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     const target = { tabId };
     if (typeof sender.frameId === "number") target.frameIds = [sender.frameId];
     try {
-      chrome.scripting.executeScript(
-        { target, files: ["lib/pdf-lib.min.js", "lib/jszip.min.js"] },
-        () => {
-          const error = chrome.runtime.lastError;
-          sendResponse({ ok: !error, error: error && error.message });
-        }
-      );
+      chrome.scripting.executeScript({ target, files }, () => {
+        const error = chrome.runtime.lastError;
+        sendResponse({ ok: !error, error: error && error.message });
+      });
     } catch (err) {
       sendResponse({ ok: false, error: err.message || String(err) });
     }
     return true;
+  }
+
+  // The course downloader uses pdf-lib and JSZip only when the user actually
+  // downloads, so the 600 KB of libraries is not paid on every page load.
+  if (request.action === "ENSURE_PACK_LIBS") {
+    return injectTabScripts(sender, ["lib/pdf-lib.min.js", "lib/jszip.min.js"], sendResponse);
+  }
+
+  // Lazy-load pdf.js in-thread when merging owner-locked/encrypted PESU PDFs.
+  if (request.action === "ENSURE_PDFJS_LIB") {
+    return injectTabScripts(sender, ["pdf.worker.min.js", "pdf.min.js"], sendResponse);
   }
 
   // Fallback for when a content-script fetch of a redirected signed file is

@@ -93,9 +93,9 @@ old `/Academy/a/i/getCourse*` endpoints are admin-only and are not used; if the
 student endpoints stop answering, it falls back to clicking the unit tabs and
 reading the class rows from the page, then restores the tab you started on.
 
-Section IDs default to the long-standing mapping (Slides 2, Notes 3, QA 4,
-Assignments 5, QB 6, MCQs 7, References 8) and are corrected from the section
-labels on the page when they can be read. A category with no files is reported
+Section IDs default to PESU Academy's current mapping (Slides 2, Notes 3,
+Assignments 5, QB 6, QA 7, MCQs 8, References 9) and are corrected from the
+section labels on the page when they can be read. A category with no files is reported
 as such rather than treated as an error. Files are fetched sequentially with a
 small delay, retried once, and capped at 420 MB per run. The signed file host is
 given a narrow CORS exception via `rules.json`; a background byte-fetch is used

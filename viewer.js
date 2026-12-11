@@ -1017,7 +1017,11 @@ function finish() {
     const label = state.ocrFailures === 1 ? "1 slide" : `${state.ocrFailures} slides`;
     setStatus(`Couldn't read ${label}. Everything else is selectable.`);
   } else if (state.textReady === 0) {
-    setStatus("No text found on these slides.");
+    setStatus(
+      state.mode === "ocr"
+        ? "No text found on these slides."
+        : "Showing PDF as-is. Click Try OCR to extract text."
+    );
   } else {
     setStatus("Ready. Select any text.");
   }
@@ -1083,8 +1087,6 @@ async function openDocument(pdf) {
 
   bootSubEl.textContent = "Mapping the pages…";
 
-  const isImageDeck = await estimateTextDensity(pdf);
-
   const firstPage = await pdf.getPage(1);
   const firstViewport = firstPage.getViewport({ scale: 1 });
   state.fitScale = fitScaleFor(firstViewport.width);
@@ -1102,19 +1104,10 @@ async function openDocument(pdf) {
   bootSubEl.textContent = "Opening the viewer…";
   setBusy(true);
 
-  state.mode = isImageDeck ? "ocr" : "text";
+  // Always show the PDF as-is first; OCR only runs if the user clicks "Try OCR".
+  state.mode = "text";
   state.ocrUnavailable = false;
-
-  if (isImageDeck) {
-    // Paint every page first so the deck is readable right away, then read it.
-    await runRenderPass(run, 0.5);
-    if (run !== state.runId) return;
-    const ocrStarted = await runOcrPass(run, 0.5);
-    if (run !== state.runId) return;
-    if (!ocrStarted) await fallBackToEmbeddedText(run);
-  } else {
-    await runRenderPass(run, 0.92);
-  }
+  await runRenderPass(run, 1);
 
   if (run !== state.runId) return;
   if (!state.pages.length) hideBoot();
@@ -1136,7 +1129,7 @@ window.addEventListener("message", async (event) => {
     bootEl.classList.remove("gone", "error");
     bootTitleEl.textContent = "Opening document";
     bootSubEl.textContent = "Fetching the file…";
-    bootHintEl.textContent = "Recognition runs on this machine";
+    bootHintEl.textContent = "Viewing as-is - OCR runs locally only if requested";
 
     state.docName = window.ModuleName
       ? ModuleName.clean(msg.name)
