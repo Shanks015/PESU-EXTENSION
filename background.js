@@ -194,6 +194,11 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     return true;
   }
 
+  if (request.action === "PESU_ATT_PING") {
+    sendResponse({ ok: true });
+    return false;
+  }
+
   if (request.action === "PESU_ATT_GET_STATE") {
     handlePesuAttGetState(request)
       .then((res) => sendResponse(res))
@@ -264,6 +269,8 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
 const PESU_API_ORIGIN = "https://www.pesuacademy.com";
 const PESU_ATT_AUTH_KEY = "pesuMobileAuth";
 const PESU_ATT_CACHE_KEY = "pesuDailyAttCache";
+const PESU_ATT_CRED_VAULT_KEY = "pesuMobileCredVault";
+const PESU_ATT_CRED_KEY_NAME = "pesuMobileCredKey";
 const PESU_ATT_CACHE_TTL_MS = 3 * 60 * 1000;
 const PESU_ATT_MAX_CACHED_SEMESTERS = 10;
 
@@ -393,6 +400,117 @@ async function persistMobileSession(loginJson) {
   return auth;
 }
 
+async function getOrCreateVaultCryptoKey() {
+  if (!globalThis.crypto?.subtle) return null;
+  const rawStored = await attStorageGet(PESU_ATT_CRED_KEY_NAME);
+  if (rawStored) {
+    try {
+      const rawBytes = Uint8Array.from(atob(rawStored), (c) => c.charCodeAt(0));
+      return await crypto.subtle.importKey("raw", rawBytes, "AES-GCM", false, ["encrypt", "decrypt"]);
+    } catch {
+      /* regenerate key below */
+    }
+  }
+  const key = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, true, ["encrypt", "decrypt"]);
+  const exported = new Uint8Array(await crypto.subtle.exportKey("raw", key));
+  let bin = "";
+  for (let i = 0; i < exported.length; i++) bin += String.fromCharCode(exported[i]);
+  await attStorageSet(PESU_ATT_CRED_KEY_NAME, btoa(bin));
+  return key;
+}
+
+function bytesToBase64(bytes) {
+  let bin = "";
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin);
+}
+
+function base64ToBytes(b64) {
+  return Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+}
+
+async function saveLocalCredVault(username, password) {
+  if (!username || !password || !globalThis.crypto?.subtle) return;
+  try {
+    const key = await getOrCreateVaultCryptoKey();
+    if (!key) return;
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const encoded = new TextEncoder().encode(JSON.stringify({ username, password }));
+    const ctBuf = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, encoded);
+    await attStorageSet(PESU_ATT_CRED_VAULT_KEY, {
+      iv: bytesToBase64(iv),
+      ct: bytesToBase64(new Uint8Array(ctBuf)),
+    });
+  } catch {
+    /* keep session working even if WebCrypto storage fails */
+  }
+}
+
+async function loadLocalCredVault() {
+  if (!globalThis.crypto?.subtle) return null;
+  const vault = await attStorageGet(PESU_ATT_CRED_VAULT_KEY);
+  const rawKey = await attStorageGet(PESU_ATT_CRED_KEY_NAME);
+  if (!vault?.iv || !vault?.ct || !rawKey) return null;
+  try {
+    const key = await crypto.subtle.importKey("raw", base64ToBytes(rawKey), "AES-GCM", false, ["decrypt"]);
+    const ptBuf = await crypto.subtle.decrypt({ name: "AES-GCM", iv: base64ToBytes(vault.iv) }, key, base64ToBytes(vault.ct));
+    const parsed = JSON.parse(new TextDecoder().decode(ptBuf));
+    return parsed?.username && parsed?.password ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+async function clearLocalCredVault() {
+  await attStorageRemove([PESU_ATT_CRED_VAULT_KEY, PESU_ATT_CRED_KEY_NAME]);
+}
+
+async function authenticateMobileCredentials(username, password) {
+  const res = await pesuPostForm("/MAcademy/mobile/mobilelogin/auth", {
+    userName: username,
+    password,
+    j_appId: "YES",
+    instId: "1,6,7,14,12",
+  });
+  const data = res.json;
+  if (!data?.accessToken || !data?.mobileJsonObject) {
+    const msg =
+      data?.mobileJsonObject?.errorMessage ||
+      data?.statusDescription ||
+      data?.message ||
+      (res.status === 401 ? "Invalid UserId or Password." : `Sign in failed (${res.status}).`);
+    const invalidCredentials = res.status === 401 || /invalid user|invalid password|incorrect/i.test(String(msg));
+    return { ok: false, error: msg, invalidCredentials };
+  }
+  const auth = await persistMobileSession(data);
+  return { ok: true, auth };
+}
+
+let silentReloginInFlight = null;
+
+async function trySilentRelogin() {
+  if (silentReloginInFlight) return silentReloginInFlight;
+  silentReloginInFlight = (async () => {
+    try {
+      const creds = await loadLocalCredVault();
+      if (!creds?.username || !creds?.password) return null;
+      const loginRes = await authenticateMobileCredentials(creds.username, creds.password);
+      if (loginRes.ok && loginRes.auth) {
+        return loginRes.auth;
+      }
+      if (loginRes.invalidCredentials) {
+        await clearLocalCredVault();
+      }
+      return null;
+    } catch {
+      return null;
+    } finally {
+      silentReloginInFlight = null;
+    }
+  })();
+  return silentReloginInFlight;
+}
+
 async function tryRefreshMobileToken(auth) {
   if (!auth?.refreshToken) return null;
   try {
@@ -432,15 +550,18 @@ function isTokenExpiredResponse(res) {
 async function callDispatcherAuthenticated(auth, fields) {
   let activeAuth = auth;
   if (!activeAuth?.accessToken) {
-    return { expired: true, auth: activeAuth, res: null };
+    activeAuth = await trySilentRelogin();
+    if (!activeAuth?.accessToken) {
+      return { expired: true, auth: activeAuth, res: null };
+    }
   }
   if (activeAuth.accessTokenExpiresAt && Date.now() >= activeAuth.accessTokenExpiresAt - 15000) {
-    const refreshed = await tryRefreshMobileToken(activeAuth);
+    const refreshed = (await tryRefreshMobileToken(activeAuth)) || (await trySilentRelogin());
     if (refreshed) activeAuth = refreshed;
   }
   let res = await pesuPostForm("/MAcademy/mobile/dispatcher", fields, { token: activeAuth.accessToken });
   if (isTokenExpiredResponse(res)) {
-    const refreshed = await tryRefreshMobileToken(activeAuth);
+    const refreshed = (await tryRefreshMobileToken(activeAuth)) || (await trySilentRelogin());
     if (refreshed) {
       activeAuth = refreshed;
       res = await pesuPostForm("/MAcademy/mobile/dispatcher", fields, { token: activeAuth.accessToken });
@@ -480,17 +601,23 @@ async function writeAttCacheEntry(cacheKey, updater) {
 }
 
 async function handlePesuAttGetState(request) {
-  const auth = await attStorageGet(PESU_ATT_AUTH_KEY);
+  let auth = await attStorageGet(PESU_ATT_AUTH_KEY);
+  const vault = await attStorageGet(PESU_ATT_CRED_VAULT_KEY);
+  const hasVault = !!(vault?.iv && vault?.ct);
+  if (!auth?.accessToken && hasVault) {
+    auth = await trySilentRelogin();
+  }
   if (!auth?.accessToken) {
     return { ok: true, connected: false, expired: false, user: null, cached: null };
   }
   const cacheKey = attCacheKeyFor(auth, request?.batchClassId);
   const cached = await readAttCacheEntry(cacheKey);
-  const expired = auth.accessTokenExpiresAt ? Date.now() >= auth.accessTokenExpiresAt - 10000 : false;
+  const tokenExpired = auth.accessTokenExpiresAt ? Date.now() >= auth.accessTokenExpiresAt - 10000 : false;
   return {
     ok: true,
     connected: true,
-    expired,
+    expired: tokenExpired && !hasVault,
+    canSilentRenew: hasVault,
     user: auth.user,
     attMenuId: auth.attMenuId || "11106",
     cached,
@@ -503,22 +630,16 @@ async function handlePesuAttLoginPassword(request) {
   if (!username || !password) {
     return { ok: false, error: "Please enter both SRN/Username and password." };
   }
-  const res = await pesuPostForm("/MAcademy/mobile/mobilelogin/auth", {
-    userName: username,
-    password,
-    j_appId: "YES",
-    instId: "1,6,7,14,12",
-  });
-  const data = res.json;
-  if (!data?.accessToken || !data?.mobileJsonObject) {
-    const msg =
-      data?.mobileJsonObject?.errorMessage ||
-      data?.statusDescription ||
-      data?.message ||
-      (res.status === 401 ? "Invalid UserId or Password." : `Sign in failed (${res.status}).`);
-    return { ok: false, error: msg };
+  const out = await authenticateMobileCredentials(username, password);
+  if (!out.ok) {
+    return { ok: false, error: out.error };
   }
-  const auth = await persistMobileSession(data);
+  if (request?.remember !== false) {
+    await saveLocalCredVault(username, password);
+  } else {
+    await clearLocalCredVault();
+  }
+  const auth = out.auth;
   return { ok: true, connected: true, expired: false, user: auth.user, attMenuId: auth.attMenuId };
 }
 
@@ -589,8 +710,17 @@ async function handlePesuAttOtpVerify(request) {
   return { ok: true, connected: true, expired: false, user: auth.user, attMenuId: auth.attMenuId };
 }
 
+async function resolveActiveAuth() {
+  let auth = await attStorageGet(PESU_ATT_AUTH_KEY);
+  if (!auth?.accessToken) {
+    auth = await trySilentRelogin();
+  }
+  return auth;
+}
+
 async function handlePesuAttLogout() {
   await attStorageRemove([PESU_ATT_AUTH_KEY, PESU_ATT_CACHE_KEY]);
+  await clearLocalCredVault();
   return { ok: true };
 }
 
@@ -653,7 +783,7 @@ async function fetchSubjectReportInternal(auth, { subjectId, batchClassId, class
 }
 
 async function handlePesuAttFetchList(request) {
-  const auth = await attStorageGet(PESU_ATT_AUTH_KEY);
+  const auth = await resolveActiveAuth();
   const cacheKey = attCacheKeyFor(auth, request?.batchClassId);
   const cached = await readAttCacheEntry(cacheKey);
   if (!auth?.accessToken) {
@@ -674,7 +804,7 @@ async function handlePesuAttFetchList(request) {
 }
 
 async function handlePesuAttFetchSubjectReport(request) {
-  const auth = await attStorageGet(PESU_ATT_AUTH_KEY);
+  const auth = await resolveActiveAuth();
   const cacheKey = attCacheKeyFor(auth, request?.batchClassId);
   const cached = await readAttCacheEntry(cacheKey);
   const sidKey = String(request?.subjectId || "");
@@ -697,7 +827,7 @@ async function handlePesuAttFetchSubjectReport(request) {
 }
 
 async function handlePesuAttFetchAllReports(request) {
-  const auth = await attStorageGet(PESU_ATT_AUTH_KEY);
+  const auth = await resolveActiveAuth();
   const cacheKey = attCacheKeyFor(auth, request?.batchClassId);
   const cached = await readAttCacheEntry(cacheKey);
   if (!auth?.accessToken) {

@@ -150,13 +150,22 @@
     }
   }
 
+  function formatDaysHint(hours, hoursPerDay, roundUp) {
+    if (!(hoursPerDay > 1.05)) return "";
+    const raw = hours / hoursPerDay;
+    const stepped = roundUp ? Math.ceil(raw * 2 - 1e-9) / 2 : Math.floor(raw * 2 + 1e-9) / 2;
+    if (!(stepped > 0)) return "";
+    const txt = Number.isInteger(stepped) ? String(stepped) : stepped.toFixed(1);
+    return ` (~${txt}d)`;
+  }
+
   function fillCell(cell, row) {
     cell.style.whiteSpace = "nowrap";
     cell.style.fontWeight = "600";
     cell.style.textAlign = "center";
 
     if (!row) {
-      setCell(cell, "—", "Could not read attendance figures from this row.", "");
+      setCell(cell, "-", "Could not read attendance figures from this row.", "");
       return;
     }
 
@@ -169,38 +178,49 @@
           cell,
           safe ? "75%+" : "Below 75%",
           `Only a percentage is shown here (${row.percent.toFixed(1)}%). ` +
-            "Add attended and conducted counts to see how many classes can be skipped.",
+            "Add attended and conducted counts to see how many hours can be skipped.",
           safe ? "#0f7b3f" : "#b42318"
         );
       } else {
-        setCell(cell, "—", "Could not read attendance figures from this row.", "");
+        setCell(cell, "-", "Could not read attendance figures from this row.", "");
       }
       return;
     }
 
-    const counts = `${row.attended}/${row.total}, ${plan.percent.toFixed(1)}% now`;
+    const hoursPerDay = Number(cell.dataset.pesuHoursPerDay || 0);
+    const typicalBlock = Number(cell.dataset.pesuTypicalBlock || 0);
+    const counts = `${row.attended}/${row.total} (${plan.percent.toFixed(1)}% now)`;
+    const after1 = ((row.attended / (row.total + 1)) * 100).toFixed(1);
+    const after2 = ((row.attended / (row.total + 2)) * 100).toFixed(1);
+    const paceNote =
+      hoursPerDay > 1.05
+        ? ` Pace: ~${hoursPerDay.toFixed(1)} hrs/day${typicalBlock >= 2 ? ` (${typicalBlock}h blocks)` : ""}.`
+        : "";
+    const impactNote = ` Miss 1h -> ${after1}% | Miss 2h -> ${after2}%.`;
 
     if (plan.skip > 0) {
-      const label = plan.skip === 1 ? "class" : "classes";
+      const label = plan.skip === 1 ? "hr" : "hrs";
+      const daysHint = formatDaysHint(plan.skip, hoursPerDay, false);
       setCell(
         cell,
-        `Skip ${plan.skip} ${label}`,
-        `${counts}. You can skip up to ${plan.skip} more ${label} and stay at or above 75%.`,
+        `Skip ${plan.skip} ${label}${daysHint}`,
+        `${counts}.${paceNote} You can skip up to ${plan.skip} more ${label}${daysHint} and stay >= 75%.${impactNote}`,
         "#0f7b3f"
       );
     } else if (plan.attend > 0) {
-      const label = plan.attend === 1 ? "class" : "classes";
+      const label = plan.attend === 1 ? "hr" : "hrs";
+      const daysHint = formatDaysHint(plan.attend, hoursPerDay, true);
       setCell(
         cell,
-        `Attend ${plan.attend} ${label}`,
-        `${counts}. Attend the next ${plan.attend} ${label} in a row to reach 75%.`,
+        `Attend ${plan.attend} ${label}${daysHint}`,
+        `${counts}.${paceNote} Attend the next ${plan.attend} ${label}${daysHint} in a row to reach 75%.${impactNote}`,
         "#b42318"
       );
     } else {
       setCell(
         cell,
         "No room",
-        `${counts}. You are exactly at 75%, so skipping any class drops you below it.`,
+        `${counts}.${paceNote} Exactly at 75% - any absence drops you below 75%.${impactNote}`,
         "#b05a00"
       );
     }
@@ -335,6 +355,8 @@
     if (queued) return;
     queued = setTimeout(scan, 350);
   }
+
+  window.__pesuRescanAttendance = scan;
 
   scan();
   if (document.readyState === "loading") {

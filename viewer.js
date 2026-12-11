@@ -159,7 +159,7 @@ function updateDownloadState() {
 
   downloadBtn.title =
     state.busy && state.mode === "ocr"
-      ? "Text recognition is still running — the download starts automatically when it finishes"
+      ? "Text recognition is still running - the download starts automatically when it finishes"
       : "Save these slides as a file";
 }
 
@@ -1176,7 +1176,7 @@ function handleFetchFailure(message, fallbackUrl) {
 
   const note = document.createElement("div");
   note.className = "fallback-note";
-  note.textContent = message ? `Custom fetch failed — ${message}` : "Custom fetch failed";
+  note.textContent = message ? `Custom fetch failed - ${message}` : "Custom fetch failed";
   pagesEl.appendChild(note);
 
   if (fallbackUrl) {
@@ -1568,7 +1568,7 @@ async function exportDeck(format) {
   if (state.busy && state.mode === "ocr") {
     state.pendingExport = format;
     setStatus(
-      `Still reading the slides — the ${formatLabel(format)} will download once every page has text.`
+      `Still reading the slides - the ${formatLabel(format)} will download once every page has text.`
     );
     return;
   }
@@ -1668,5 +1668,5 @@ forceOcrBtn.addEventListener("click", async () => {
 setTimeout(() => {
   if (!dockEl.hidden) return;
   if (bootEl.classList.contains("gone")) return;
-  bootHintEl.textContent = "Still waiting — reload if this hangs";
+  bootHintEl.textContent = "Still waiting - reload if this hangs";
 }, 8000);

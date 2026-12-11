@@ -841,7 +841,7 @@
       const ul = document.createElement("ul");
       failures.slice(0, 30).forEach((failure) => {
         ul.appendChild(
-          h("li", null, `${failure.label} — ${failure.reason}`)
+          h("li", null, `${failure.label} - ${failure.reason}`)
         );
       });
       details.appendChild(ul);
@@ -1043,7 +1043,7 @@
       details.appendChild(h("summary", null, `${failures.length} could not be saved`));
       const ul = document.createElement("ul");
       failures.slice(0, 30).forEach((failure) => {
-        ul.appendChild(h("li", null, `${failure.label} — ${failure.reason}`));
+        ul.appendChild(h("li", null, `${failure.label} - ${failure.reason}`));
       });
       details.appendChild(ul);
       content.appendChild(details);

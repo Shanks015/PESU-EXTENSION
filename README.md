@@ -7,37 +7,37 @@ dark-mode toggle for the site, and a 75% attendance helper.
 
 ## Features
 
-- **Selectable text on locked PDFs** — fetches the signed PDF in the
+- **Selectable text on locked PDFs** - fetches the signed PDF in the
   background and renders it with PDF.js, so you can select/copy text.
-- **Automatic OCR** — runs Tesseract.js locally on slides that have no text
+- **Automatic OCR** - runs Tesseract.js locally on slides that have no text
   layer, so even scanned/image PDFs become searchable.
-- **Download queue during OCR** — downloads requested while OCR is running
+- **Download queue during OCR** - downloads requested while OCR is running
   are queued and exported automatically once every page has text, so no
   slide is saved without a text layer. Formats: PDF, Word (.docx),
   PowerPoint (.pptx).
-- **Open in a new tab** — opens the already-fetched PDF bytes in the
+- **Open in a new tab** - opens the already-fetched PDF bytes in the
   browser's native PDF viewer.
-- **Dark mode for the website** — the extension popup applies a dark theme
+- **Dark mode for the website** - the extension popup applies a dark theme
   to PESU Academy pages. PDF documents keep their original colours.
-- **75% attendance helper** — adds a `75% plan` column next to attendance
-  tables showing `Skip N classes` (when at/above 75%) or
-  `Attend N classes` (when below 75%).
-- **PYQ search by course code** — an inline "PYQs" link on each MyCourses
-  row; each course is searched by its code (UE20CS301 → library
+- **75% attendance helper** - adds a `75% plan` column next to attendance
+  tables showing `Skip N hrs` (when at/above 75%) or
+  `Attend N hrs` (when below 75%).
+- **PYQ search by course code** - an inline "PYQs" link on each MyCourses
+  row; each course is searched by its code (UE20CS301 -> library
   subject key CS301), listing every question paper of that subject, following
   the library's result pages until every paper is in. Records the library
   doesn't mark as question papers (general books) are filtered out. Every
   result has a
   **View** button (opens the paper's PDF in a new tab) and a **Download**
   button (saves it straight to `Downloads/PESU_QPs/`).
-- **Bulk course-file downloads** — a **Download** tab beside the course unit
+- **Bulk course-file downloads** - a **Download** tab beside the course unit
   tabs opens a panel to pick units, pick Slides / Notes / Assignments / QB /
   QA / MCQs / References, and save them in one of three shapes: one merged PDF
-  per unit *and* category (`Unit_1_Slides.pdf`, `Unit_1_QB.pdf`, …), one PDF
+  per unit *and* category (`Unit_1_Slides.pdf`, `Unit_1_QB.pdf`, ...), one PDF
   for the whole course, or every original file in a folder per unit and
   category. Preview shows the counts before anything is saved. Non-PDF files
   are never dropped; they are kept in `Originals/` inside the ZIP.
-- **Update notifications** — desktop notifications when a course page gains
+- **Update notifications** - desktop notifications when a course page gains
   new slides/assignments.
 
 ## Installation (unpacked)
@@ -45,7 +45,7 @@ dark-mode toggle for the site, and a 75% attendance helper.
 1. Clone or download this repository.
 2. Open `chrome://extensions` and enable **Developer mode**.
 3. Click **Load unpacked** and select the repository folder.
-4. Visit `https://www.pesuacademy.com` — the extension activates
+4. Visit `https://www.pesuacademy.com` - the extension activates
    automatically.
 
 > Note: the folder must not contain files whose names start with `_`
@@ -68,10 +68,10 @@ dark-mode toggle for the site, and a 75% attendance helper.
   you want to check the counts. The finished PDF/ZIP lands in your browser's
   Downloads folder.
 
-## PYQ search — how it works
+## PYQ search - how it works
 
 Searching is done against the PESU library (`http://14.143.33.149`), the
-same digital-library backend PESU-MAX uses, from the service worker — no
+same digital-library backend PESU-MAX uses, from the service worker - no
 library website is opened. The library catalogues each question paper under
 the *subject* part of the course code: `UE20CS301` is filed as `(CS301)`,
 `UE24CS251A` as `(CS251)`. The extension strips the scheme prefix and
@@ -84,7 +84,7 @@ straight from the library, and **Download** saves
 `PESU_QPs/<title>.pdf` without visiting the catalogue. (Course-code mapping
 approach adapted from [ndigvijay/PESU-MAX](https://github.com/ndigvijay/PESU-MAX).)
 
-## Course downloads — how it works
+## Course downloads - how it works
 
 The downloader uses the student-side course endpoints
 (`studentProfilePESUAdmin?actionType=42/43/60`) with the page's session and

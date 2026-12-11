@@ -40,6 +40,7 @@
     selectedDateKey: "", // YYYY-MM-DD (IST)
     userPickedDate: false,
     dayFilter: "all", // "all" | "absent" | "present"
+    simDays: 1, // 1 | 2 | 3
     expandedSubjectId: null,
     subjectFilter: {},
   };
@@ -156,9 +157,11 @@
   function maybeCaptureWebsiteLogin() {
     const userEl =
       document.getElementById("j_scriptusername") ||
+      document.getElementById("j_username") ||
       document.querySelector('input[name="j_username"]');
     const passEl =
       document.getElementById("j_password") ||
+      document.getElementById("j_scriptpassword") ||
       document.querySelector('input[name="j_password"]');
     if (!userEl || !passEl) return;
 
@@ -172,9 +175,9 @@
     lastCredSig = sig;
     lastCredAt = now;
 
-    // Background worker authenticates against /MAcademy and prefetches day-to-day attendance
-    // while the page navigates to the student dashboard.
-    sendMsg({ action: "PESU_ATT_LOGIN_AND_PREFETCH", username, password });
+    // Background worker authenticates against /MAcademy, saves local encrypted vault for 30-min auto-renewal,
+    // and prefetches day-to-day attendance while the page navigates to the student dashboard.
+    sendMsg({ action: "PESU_ATT_LOGIN_AND_PREFETCH", username, password, remember: true });
   }
 
   let loginHooked = false;
@@ -182,25 +185,25 @@
     if (loginHooked) return;
     const passEl =
       document.getElementById("j_password") ||
+      document.getElementById("j_scriptpassword") ||
       document.querySelector('input[name="j_password"]');
     if (!passEl) return;
     loginHooked = true;
 
-    document.addEventListener(
-      "click",
-      (e) => {
-        const btn =
-          e.target && e.target.closest
-            ? e.target.closest('[id*="j_spring_security_check"], button[type="submit"], input[type="submit"], button.btn-primary')
-            : null;
-        if (btn) maybeCaptureWebsiteLogin();
-      },
-      true
-    );
+    // Pre-wake MV3 service worker so credentials dispatch before document.forms[0].submit() navigates
+    sendMsg({ action: "PESU_ATT_PING" });
+
+    const btnSel = '[id*="j_spring_security_check"], [id^="postloginform"], button[type="submit"], input[type="submit"], button.btn-primary';
+    const captureIfSubmitBtn = (e) => {
+      const btn = e.target && e.target.closest ? e.target.closest(btnSel) : null;
+      if (btn) maybeCaptureWebsiteLogin();
+    };
+    document.addEventListener("pointerdown", captureIfSubmitBtn, true);
+    document.addEventListener("click", captureIfSubmitBtn, true);
     document.addEventListener(
       "submit",
       (e) => {
-        if (e.target && e.target.querySelector && e.target.querySelector('input[name="j_password"], #j_password')) {
+        if (e.target && e.target.querySelector && e.target.querySelector('input[name="j_password"], #j_password, #j_scriptpassword')) {
           maybeCaptureWebsiteLogin();
         }
       },
@@ -209,7 +212,14 @@
     document.addEventListener(
       "keydown",
       (e) => {
-        if (e.key === "Enter" && (e.target?.id === "j_password" || e.target?.name === "j_password" || e.target?.id === "j_scriptusername")) {
+        if (
+          e.key === "Enter" &&
+          (e.target?.id === "j_password" ||
+            e.target?.id === "j_scriptpassword" ||
+            e.target?.name === "j_password" ||
+            e.target?.id === "j_scriptusername" ||
+            e.target?.id === "j_username")
+        ) {
           maybeCaptureWebsiteLogin();
         }
       },
@@ -752,6 +762,105 @@
       .pesu-day-status-a { background: #fee2e2; color: #991b1b; }
       html.pesu-dark-mode .pesu-day-status-p { background: #143622; color: #86efac; }
       html.pesu-dark-mode .pesu-day-status-a { background: #3f1519; color: #fca5a5; }
+
+      /* --- Insights & Skip Calculator --- */
+      .pesu-ins-wrap {
+        margin-bottom: 14px;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+      .pesu-ins-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(195px, 1fr));
+        gap: 8px;
+      }
+      .pesu-ins-card {
+        background: #ffffff;
+        border: 1px solid #e2e8f0;
+        border-radius: 6px;
+        padding: 9px 11px;
+        display: flex;
+        flex-direction: column;
+        gap: 3px;
+      }
+      html.pesu-dark-mode .pesu-ins-card {
+        background: #191a1c;
+        border-color: #34363b;
+      }
+      .pesu-ins-label {
+        font-size: 11px;
+        font-weight: 600;
+        text-transform: uppercase;
+        letter-spacing: 0.03em;
+        color: #64748b;
+      }
+      html.pesu-dark-mode .pesu-ins-label { color: #9a9c9e; }
+      .pesu-ins-val {
+        font-size: 15px;
+        font-weight: 700;
+        color: #0f172a;
+      }
+      html.pesu-dark-mode .pesu-ins-val { color: #e7e6e1; }
+      .pesu-ins-sub {
+        font-size: 11.5px;
+        color: #475569;
+        line-height: 1.35;
+      }
+      html.pesu-dark-mode .pesu-ins-sub { color: #a9a8a2; }
+      .pesu-sim-box {
+        background: #ffffff;
+        border: 1px solid #e2e8f0;
+        border-radius: 6px;
+        padding: 10px 12px;
+      }
+      html.pesu-dark-mode .pesu-sim-box {
+        background: #191a1c;
+        border-color: #34363b;
+      }
+      .pesu-sim-pills {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        margin-top: 8px;
+      }
+      .pesu-sim-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        padding: 4px 8px;
+        border-radius: 4px;
+        font-size: 11.5px;
+        border: 1px solid #e2e8f0;
+        background: #f8fafc;
+        color: #1e293b;
+      }
+      .pesu-sim-pill-warn {
+        border-color: #fde68a;
+        background: #fffbeb;
+        color: #92400e;
+      }
+      .pesu-sim-pill-danger {
+        border-color: #fecaca;
+        background: #fef2f2;
+        color: #991b1b;
+        font-weight: 600;
+      }
+      html.pesu-dark-mode .pesu-sim-pill {
+        background: #212226;
+        border-color: #34363b;
+        color: #e7e6e1;
+      }
+      html.pesu-dark-mode .pesu-sim-pill-warn {
+        border-color: #92400e;
+        background: #33270d;
+        color: #fcd34d;
+      }
+      html.pesu-dark-mode .pesu-sim-pill-danger {
+        border-color: #991b1b;
+        background: #331317;
+        color: #fca5a5;
+      }
     `;
     (document.head || document.documentElement).appendChild(style);
   }
@@ -798,6 +907,264 @@
         state.calMonth = today.month;
       }
     }
+  }
+
+  /* ───────────── insights, cadence & what-if simulator ───────────── */
+
+  function computeSubjectCadence(rows) {
+    if (!Array.isArray(rows) || !rows.length) {
+      return { totalHours: 0, uniqueDays: 0, avgHoursPerDay: 0, typicalBlock: 1 };
+    }
+    const dayCounts = new Map(); // dateKey -> count
+    for (const r of rows) {
+      const info = formatIstDate(r.DateOfAttendance);
+      if (info.key === "0000-00-00") continue;
+      dayCounts.set(info.key, (dayCounts.get(info.key) || 0) + 1);
+    }
+    const uniqueDays = dayCounts.size;
+    const totalHours = rows.length;
+    const avgHoursPerDay = uniqueDays > 0 ? totalHours / uniqueDays : 0;
+
+    const freq = new Map();
+    for (const count of dayCounts.values()) {
+      freq.set(count, (freq.get(count) || 0) + 1);
+    }
+
+    let typicalBlock = 1;
+    let bestFreq = -1;
+    for (const [cnt, f] of freq.entries()) {
+      if (f > bestFreq || (f === bestFreq && cnt > typicalBlock)) {
+        bestFreq = f;
+        typicalBlock = cnt;
+      }
+    }
+
+    return { totalHours, uniqueDays, avgHoursPerDay, typicalBlock };
+  }
+
+  function computeAttendanceInsights(subjects, reportsBySubjectId, byDate) {
+    let totalAttended = 0;
+    let totalConducted = 0;
+    const subjectStats = [];
+
+    for (const s of subjects || []) {
+      const sid = String(s.SubjectId);
+      const rows = reportsBySubjectId[sid] || [];
+      const cadence = computeSubjectCadence(rows);
+      let att = s.AttendedClasses != null ? Number(s.AttendedClasses) : null;
+      let tot = s.TotalClasses != null ? Number(s.TotalClasses) : null;
+      if ((att == null || tot == null) && rows.length) {
+        att = rows.filter((r) => Number(r.Status) === 1).length;
+        tot = rows.length;
+      }
+      if (att == null || tot == null || !(tot > 0)) continue;
+
+      totalAttended += att;
+      totalConducted += tot;
+      const pct = (att / tot) * 100;
+      const skipHours = pct >= 75 - 1e-7 ? Math.max(0, Math.floor(att / 0.75 - tot + 1e-9)) : 0;
+      const attendHours = pct < 75 - 1e-7 ? Math.max(0, Math.ceil((0.75 * tot - att) / 0.25 - 1e-9)) : 0;
+      subjectStats.push({
+        subject: s,
+        sid,
+        code: s.SubjectCode || "",
+        name: s.SubjectName || "",
+        attended: att,
+        total: tot,
+        pct,
+        skipHours,
+        attendHours,
+        cadence,
+      });
+    }
+
+    const overallPct = totalConducted > 0 ? (totalAttended / totalConducted) * 100 : 0;
+    const overallSkipHours =
+      totalConducted > 0 && overallPct >= 75 - 1e-7
+        ? Math.max(0, Math.floor(totalAttended / 0.75 - totalConducted + 1e-9))
+        : 0;
+    const overallAttendHours =
+      totalConducted > 0 && overallPct < 75 - 1e-7
+        ? Math.max(0, Math.ceil((0.75 * totalConducted - totalAttended) / 0.25 - 1e-9))
+        : 0;
+
+    subjectStats.sort((a, b) => a.pct - b.pct);
+    const tightest = subjectStats[0] || null;
+
+    // Average hours and distinct subjects scheduled per college day (~3 subjects/day)
+    let totalAllSlots = 0;
+    let totalDistinctSubjectsAcrossDays = 0;
+    for (const arr of byDate.values()) {
+      totalAllSlots += arr.length;
+      const seenSubj = new Set();
+      for (const e of arr) seenSubj.add(String(e._subjectId));
+      totalDistinctSubjectsAcrossDays += seenSubj.size;
+    }
+    const avgCollegeHoursPerDay = byDate.size > 0 ? totalAllSlots / byDate.size : 0;
+    const avgSubjectsPerDay = byDate.size > 0 ? totalDistinctSubjectsAcrossDays / byDate.size : 0;
+
+    return {
+      subjectStats,
+      totalAttended,
+      totalConducted,
+      overallPct,
+      overallSkipHours,
+      overallAttendHours,
+      avgCollegeHoursPerDay,
+      avgSubjectsPerDay,
+      tightest,
+    };
+  }
+
+  function simulateSkipPlan(insights, simDays) {
+    const days = Math.max(1, Number(simDays) || 1);
+    const estHoursPerDay =
+      insights.avgCollegeHoursPerDay > 0
+        ? Math.max(1, Math.round(insights.avgCollegeHoursPerDay))
+        : Math.min(insights.subjectStats.length || 3, 3) * 2;
+    const totalDayMissedHours = estHoursPerDay * days;
+    const newOverallTotal = insights.totalConducted + totalDayMissedHours;
+    const overallAfterPct = newOverallTotal > 0 ? (insights.totalAttended / newOverallTotal) * 100 : insights.overallPct;
+
+    const items = [];
+    let anyBelow75 = false;
+    let anyBelow80 = false;
+
+    for (const st of insights.subjectStats) {
+      const perScheduledDay =
+        st.cadence.typicalBlock > 0
+          ? st.cadence.typicalBlock
+          : st.cadence.avgHoursPerDay > 0
+          ? Math.max(1, Math.round(st.cadence.avgHoursPerDay))
+          : 2;
+      const missedHours = perScheduledDay * days;
+
+      const newTotal = st.total + missedHours;
+      const afterPct = newTotal > 0 ? (st.attended / newTotal) * 100 : st.pct;
+      if (afterPct < 75 - 1e-7) anyBelow75 = true;
+      else if (afterPct < 80) anyBelow80 = true;
+
+      items.push({
+        code: st.code || st.name,
+        name: st.name,
+        perScheduledDay,
+        missedHours,
+        beforePct: st.pct,
+        afterPct,
+        dropsBelow75: afterPct < 75 - 1e-7,
+        dropsBelow80: afterPct >= 75 - 1e-7 && afterPct < 80,
+      });
+    }
+
+    return {
+      days,
+      estHoursPerDay,
+      totalDayMissedHours,
+      overallAfterPct,
+      items,
+      anyBelow75,
+      anyBelow80,
+    };
+  }
+
+  function renderInsightsSection(insights) {
+    const wrap = el("div", "pesu-ins-wrap");
+    if (!insights.subjectStats.length) return wrap;
+
+    const grid = el("div", "pesu-ins-grid");
+
+    // Card 1: Overall aggregate
+    const c1 = el("div", "pesu-ins-card");
+    c1.appendChild(el("div", "pesu-ins-label", "Overall Attendance"));
+    c1.appendChild(
+      el("div", "pesu-ins-val", `${insights.overallPct.toFixed(1)}% (${insights.totalAttended}/${insights.totalConducted} hrs)`)
+    );
+    const fullDaysText =
+      insights.avgCollegeHoursPerDay > 1.05 && insights.overallSkipHours > 0
+        ? ` (~${(Math.floor((insights.overallSkipHours / insights.avgCollegeHoursPerDay) * 2) / 2)} college days)`
+        : "";
+    c1.appendChild(
+      el(
+        "div",
+        "pesu-ins-sub",
+        insights.overallSkipHours > 0
+          ? `Aggregate buffer: ${insights.overallSkipHours} hrs${fullDaysText} · Avg ${insights.avgCollegeHoursPerDay.toFixed(1)} hrs/day`
+          : insights.overallAttendHours > 0
+          ? `Need ${insights.overallAttendHours} hrs in a row overall for 75%`
+          : "Right on the 75% aggregate line"
+      )
+    );
+    grid.appendChild(c1);
+
+    // Card 2: Tightest subject
+    if (insights.tightest) {
+      const t = insights.tightest;
+      const c2 = el("div", "pesu-ins-card");
+      c2.appendChild(el("div", "pesu-ins-label", t.pct < 75 ? "Below 75% Alert" : "Tightest Subject"));
+      c2.appendChild(el("div", "pesu-ins-val", `${t.code || t.name} · ${t.pct.toFixed(1)}%`));
+      const pace = t.cadence.avgHoursPerDay > 1.05 ? ` (~${t.cadence.avgHoursPerDay.toFixed(1)}h/day)` : "";
+      c2.appendChild(
+        el(
+          "div",
+          "pesu-ins-sub",
+          t.pct < 75
+            ? `Attend ${t.attendHours} hrs in a row${pace} to reach 75%`
+            : `Safe to skip ${t.skipHours} hrs${pace}`
+        )
+      );
+      grid.appendChild(c2);
+    }
+
+    wrap.appendChild(grid);
+
+    // Interactive Skip Calculator (days only - rotating ~3 subjects/day schedule)
+    const simBox = el("div", "pesu-sim-box");
+    const simHead = el("div", "pesu-da-drawer-head");
+    simHead.style.marginBottom = "4px";
+    simHead.appendChild(el("div", "pesu-da-title", "If You Skip College..."));
+
+    const controls = el("div", "pesu-da-chips");
+    for (const d of [1, 2, 3]) {
+      const active = state.simDays === d;
+      const b = el("button", `pesu-da-btn${active ? " pesu-da-btn-active" : ""}`, `Skip ${d} day${d > 1 ? "s" : ""}`);
+      b.type = "button";
+      b.addEventListener("click", () => {
+        state.simDays = d;
+        renderAll();
+      });
+      controls.appendChild(b);
+    }
+    simHead.appendChild(controls);
+    simBox.appendChild(simHead);
+
+    const sim = simulateSkipPlan(insights, state.simDays);
+    const subjDayStr =
+      insights.avgSubjectsPerDay > 0 ? `~${insights.avgSubjectsPerDay.toFixed(1)} subjects/day` : "~3 subjects/day";
+    const simNote =
+      `Missing ${sim.days} day${sim.days > 1 ? "s" : ""} (~${sim.totalDayMissedHours} hrs at ${subjDayStr}, ~${sim.estHoursPerDay} hrs/day) changes overall ${insights.overallPct.toFixed(1)}% -> ${sim.overallAfterPct.toFixed(1)}%. ` +
+      `Since the timetable changes weekly, per-subject drop if you have class${sim.days > 1 ? ` all ${sim.days} days` : ""}:`;
+    simBox.appendChild(el("div", "pesu-da-meta", simNote));
+
+    const pills = el("div", "pesu-sim-pills");
+    for (const it of sim.items) {
+      const cls = it.dropsBelow75
+        ? "pesu-sim-pill pesu-sim-pill-danger"
+        : it.dropsBelow80
+        ? "pesu-sim-pill pesu-sim-pill-warn"
+        : "pesu-sim-pill";
+      const tag = it.dropsBelow75 ? " (Below 75%!)" : "";
+      pills.appendChild(
+        el(
+          "span",
+          cls,
+          `${it.code} (-${it.missedHours}h): ${it.beforePct.toFixed(1)}% -> ${it.afterPct.toFixed(1)}%${tag}`
+        )
+      );
+    }
+    simBox.appendChild(pills);
+    wrap.appendChild(simBox);
+
+    return wrap;
   }
 
   /* ───────────── subject row & calendar rendering ───────────── */
@@ -855,11 +1222,11 @@
     const drawer = el("div", "pesu-da-drawer");
 
     const head = el("div", "pesu-da-drawer-head");
-    head.appendChild(el("div", "pesu-da-title", `${subject.SubjectCode || ""} — ${subject.SubjectName || ""}`));
+    head.appendChild(el("div", "pesu-da-title", `${subject.SubjectCode || ""} - ${subject.SubjectName || ""}`));
 
     if (!rows) {
       drawer.appendChild(head);
-      drawer.appendChild(el("div", "pesu-da-note", state.loading ? "Loading class-by-class log..." : "No records loaded yet."));
+      drawer.appendChild(el("div", "pesu-da-note", state.loading ? "Loading class dates..." : "No class records loaded yet."));
       return drawer;
     }
 
@@ -925,6 +1292,11 @@
 
     const byDate = buildRecordsByDateMap();
     ensureSelectedCalendarPosition(byDate);
+
+    if (byDate.size > 0 && state.listData?.ATTENDANCE_LIST?.length) {
+      const insights = computeAttendanceInsights(state.listData.ATTENDANCE_LIST, state.reportsBySubjectId, byDate);
+      wrap.appendChild(renderInsightsSection(insights));
+    }
 
     const layout = el("div", "pesu-cal-layout");
 
@@ -1000,7 +1372,7 @@
     if (state.expired) {
       const reauthBtn = el("button", "pesu-da-btn pesu-da-btn-primary", state.authOpen ? "Close" : "Re-sync");
       reauthBtn.type = "button";
-      reauthBtn.title = "Session expired — sign in to refresh latest classes";
+      reauthBtn.title = "Session expired - sign in to refresh latest classes";
       reauthBtn.addEventListener("click", () => {
         state.authOpen = !state.authOpen;
         state.error = "";
@@ -1139,7 +1511,7 @@
         const row = el("div", "pesu-day-item");
         const main = el("div", "pesu-day-item-main");
         main.appendChild(el("div", "pesu-day-time", formatSlotRange(entry.StartTime, entry.EndTime)));
-        const subjTitle = [entry._courseCode, entry._courseName].filter(Boolean).join(" — ") || "Class";
+        const subjTitle = [entry._courseCode, entry._courseName].filter(Boolean).join(" - ") || "Class";
         main.appendChild(el("div", "pesu-day-subj", subjTitle));
         if (entry.Description) {
           main.appendChild(el("div", "pesu-day-desc", entry.Description));
@@ -1298,6 +1670,18 @@
       submitBtn.type = "submit";
       submitBtn.disabled = state.loading;
 
+      const remWrap = el("label", "pesu-da-meta");
+      remWrap.style.display = "inline-flex";
+      remWrap.style.alignItems = "center";
+      remWrap.style.gap = "5px";
+      remWrap.style.cursor = "pointer";
+      const iRem = el("input");
+      iRem.type = "checkbox";
+      iRem.id = "pesu-da-remember";
+      iRem.checked = true;
+      remWrap.appendChild(iRem);
+      remWrap.appendChild(document.createTextNode("Keep synced automatically"));
+
       form.addEventListener("submit", async (e) => {
         e.preventDefault();
         state.loading = true;
@@ -1308,6 +1692,7 @@
           action: "PESU_ATT_LOGIN_PASSWORD",
           username: iUser.value,
           password: iPass.value,
+          remember: iRem.checked,
         });
         state.loading = false;
         if (!res.ok) {
@@ -1325,12 +1710,13 @@
       form.appendChild(fUser);
       form.appendChild(fPass);
       form.appendChild(submitBtn);
+      form.appendChild(remWrap);
       wrap.appendChild(form);
       wrap.appendChild(
         el(
           "div",
           "pesu-da-note",
-          "Tip: When you log into PESU Academy normally, this extension syncs automatically — you only need this form if you were already logged in before installing."
+          "Tip: Your mobile attendance session expires every 30 minutes on PESU's server - keeping 'Keep synced automatically' checked lets the extension renew it silently using locally encrypted browser storage."
         )
       );
     } else {
@@ -1445,7 +1831,7 @@
     if (!dailyHeader) {
       dailyHeader = document.createElement("th");
       dailyHeader.setAttribute(DAILY_COL_ATTR, "1");
-      dailyHeader.textContent = "Daily log";
+      dailyHeader.textContent = "Class Dates";
       dailyHeader.style.whiteSpace = "nowrap";
       headerRow.appendChild(dailyHeader);
     }
@@ -1454,6 +1840,7 @@
 
     const tbody = table.tBodies[0] || table;
     const bodyRows = Array.from(tbody.rows).filter((r) => r !== headerRow && !r.hasAttribute(DAILY_DETAIL_ATTR));
+    let planHintsUpdated = false;
 
     for (const row of bodyRows) {
       if (row.cells.length < 2) continue;
@@ -1471,21 +1858,36 @@
       cell.replaceChildren();
 
       if (!subject) {
-        cell.appendChild(el("span", "pesu-da-meta", state.loading ? "Syncing..." : "—"));
+        cell.appendChild(el("span", "pesu-da-meta", state.loading ? "Syncing..." : "-"));
         continue;
       }
 
       const sid = String(subject.SubjectId);
       const isExpanded = state.expandedSubjectId === sid;
       const cachedRows = state.reportsBySubjectId[sid];
-      let btnLabel = isExpanded ? "Hide log" : "View log";
+
+      // Feed real per-subject hrs/day cadence into attendance.js's 75% plan column
+      const planCell = Array.from(row.cells).find((c) => c.hasAttribute("data-pesu-plan"));
+      if (planCell && Array.isArray(cachedRows) && cachedRows.length) {
+        const cadence = computeSubjectCadence(cachedRows);
+        const hpd = cadence.avgHoursPerDay > 0 ? cadence.avgHoursPerDay.toFixed(2) : "";
+        const tb = String(cadence.typicalBlock || 1);
+        if (planCell.dataset.pesuHoursPerDay !== hpd || planCell.dataset.pesuTypicalBlock !== tb) {
+          planCell.dataset.pesuHoursPerDay = hpd;
+          planCell.dataset.pesuTypicalBlock = tb;
+          planHintsUpdated = true;
+        }
+      }
+
+      let btnLabel = isExpanded ? "Hide dates" : "Show dates";
       if (Array.isArray(cachedRows)) {
         const abs = cachedRows.filter((r) => Number(r.Status) === 2).length;
-        btnLabel = isExpanded ? "Hide log" : `View log (${abs}A)`;
+        btnLabel = isExpanded ? "Hide dates" : `Dates (${abs} missed)`;
       }
 
       const btn = el("button", `pesu-da-btn${isExpanded ? " pesu-da-btn-active" : ""}`, btnLabel);
       btn.type = "button";
+      btn.title = isExpanded ? "Hide date-wise attendance history" : "See all dates and hours attended/missed";
       btn.addEventListener("click", (e) => {
         e.stopPropagation();
         toggleSubjectRow(subject);
@@ -1502,6 +1904,10 @@
         detailTr.appendChild(detailTd);
         row.insertAdjacentElement("afterend", detailTr);
       }
+    }
+
+    if (planHintsUpdated && typeof window.__pesuRescanAttendance === "function") {
+      window.__pesuRescanAttendance();
     }
   }
 

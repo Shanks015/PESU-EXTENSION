@@ -437,7 +437,7 @@ a.pqp-name:hover{color:#1f4d3a;text-decoration:underline;text-underline-offset:2
         h(
           "p",
           "pqp-note",
-          `No exact matches for ${course.code || query} — showing results for “${query}”.`
+          `No exact matches for ${course.code || query} - showing results for “${query}”.`
         )
       );
     }
