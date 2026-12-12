@@ -16,6 +16,7 @@
   const STYLE_ID = "pcd-style";
   const PANEL_ID = "pcd-panel";
   const TAB_ID = "pcd-tab";
+  const LAUNCH_BAR_ID = "pcd-launch-bar";
   const LAUNCH_ID = "pcd-launch";
 
   const state = {
@@ -215,11 +216,12 @@
 .pcd-result p{margin:0;font-size:11.5px;line-height:1.55;color:#7b7568;word-break:break-word}
 .pcd-result-stats{margin:11px 0 0;padding:9px 10px;border:1px solid #e8e3d6;border-radius:8px;background:#fff;font-size:11.5px;line-height:1.7;color:#4d4a3f;font-variant-numeric:tabular-nums}
 .pcd-result-stats b{font-weight:600;color:#2c332c}
-#pcd-tab a{display:inline-flex !important;align-items:center;gap:5px;color:#2f3a2f !important;font-weight:600}
-#pcd-tab a .pcd-glyph svg{width:13px;height:13px;vertical-align:-2px}
-#pcd-launch{display:inline-flex;align-items:center;gap:6px;margin:0 0 10px;padding:5px 11px;border:1px solid #cfc7b4;border-radius:999px;background:#fffdf7;color:#4d4021;font:600 11.5px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif;cursor:pointer;vertical-align:middle}
-#pcd-launch:hover{background:#f6f1e3;border-color:#b9a87f}
+#pcd-launch-bar{display:flex;justify-content:flex-end;align-items:center;width:100%;margin:4px 0 8px}
+#pcd-launch{display:inline-flex;align-items:center;gap:6px;margin:0;padding:6px 13px;border:1px solid #2f3a2f;border-radius:999px;background:#2f3a2f;color:#f8f6ef;box-shadow:0 1px 2px rgba(0,0,0,.08);font:600 12px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif;cursor:pointer;vertical-align:middle;white-space:nowrap;transition:background .12s,border-color .12s}
+#pcd-launch:hover{background:#3c4a3c;border-color:#3c4a3c}
 #pcd-launch .pcd-glyph svg{width:13px;height:13px}
+html.pesu-dark-mode #pcd-launch{background:#355e4b;border-color:#4b8067;color:#f3f4f6;box-shadow:0 1px 3px rgba(0,0,0,.35)}
+html.pesu-dark-mode #pcd-launch:hover{background:#3f7059;border-color:#5f9c7f}
 `;
 
   function ensureStyles() {
@@ -297,7 +299,11 @@
 
   function cleanupStaleTabs() {
     const tab = document.getElementById(TAB_ID);
-    if (tab && !document.getElementById("courselistunit")) tab.remove();
+    if (tab) tab.remove();
+    const bar = document.getElementById(LAUNCH_BAR_ID);
+    if (bar) bar.remove();
+    const looseBtn = document.getElementById(LAUNCH_ID);
+    if (looseBtn) looseBtn.remove();
   }
 
   function openPanel() {
@@ -685,6 +691,7 @@
 
   function scanKeyFor() {
     return JSON.stringify({
+      courseId: (state.ctx && state.ctx.courseId) || "",
       units: Array.from(state.selectedUnits).sort((a, b) => a - b),
       types: selectedTypeLabels(),
     });
@@ -1073,29 +1080,12 @@
     );
   }
 
-  function makeTab() {
-    const li = h("li");
-    li.id = TAB_ID;
-    const link = document.createElement("a");
-    link.href = "javascript:void(0)";
-    link.setAttribute("aria-label", "Download course files");
-    link.appendChild(svg(GLYPHS.download));
-    link.appendChild(document.createTextNode("Download"));
-    link.addEventListener("click", (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      openPanel();
-    });
-    link.addEventListener("mousedown", (event) => event.stopPropagation());
-    li.appendChild(link);
-    return li;
-  }
-
   function makeLaunchButton() {
     const button = h("button");
     button.id = LAUNCH_ID;
     button.type = "button";
-    button.appendChild(svg(GLYPHS.folder));
+    button.setAttribute("aria-label", "Download course files");
+    button.appendChild(svg(GLYPHS.download));
     button.appendChild(document.createTextNode("Download files"));
     button.addEventListener("click", (event) => {
       event.preventDefault();
@@ -1105,6 +1095,13 @@
     return button;
   }
 
+  function makeLaunchBar() {
+    const bar = h("div");
+    bar.id = LAUNCH_BAR_ID;
+    bar.appendChild(makeLaunchButton());
+    return bar;
+  }
+
   function injectLauncher() {
     if (!coursePageReady()) {
       cleanupStaleTabs();
@@ -1112,15 +1109,23 @@
     }
     ensureStyles();
 
-    const tabs = document.getElementById("courselistunit");
-    if (tabs) {
-      if (!document.getElementById(TAB_ID)) tabs.appendChild(makeTab());
-    } else if (!document.getElementById(LAUNCH_ID)) {
-      const content = document.querySelector("#CourseContentId");
-      if (content && content.parentNode) {
-        content.parentNode.insertBefore(makeLaunchButton(), content);
+    const oldTab = document.getElementById(TAB_ID);
+    if (oldTab) oldTab.remove();
+
+    const anchor =
+      document.getElementById("courselistunit") ||
+      document.querySelector("#CourseContentId");
+    if (!anchor || !anchor.parentNode) return;
+
+    const existingBar = document.getElementById(LAUNCH_BAR_ID);
+    if (existingBar) {
+      if (existingBar.nextElementSibling !== anchor) {
+        anchor.parentNode.insertBefore(existingBar, anchor);
       }
+      return;
     }
+
+    anchor.parentNode.insertBefore(makeLaunchBar(), anchor);
   }
 
   injectLauncher();

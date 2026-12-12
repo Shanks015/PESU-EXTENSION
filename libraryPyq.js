@@ -78,8 +78,29 @@ async function getLibraryAuthCookie() {
   });
 }
 
+const FETCH_TIMEOUT_MS = 10000;
+
+async function fetchWithTimeout(url, options = {}, timeoutMs = FETCH_TIMEOUT_MS) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } catch (err) {
+    if (err && err.name === "AbortError") {
+      throw new Error("Library request timed out");
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function fetchFormTokens(storageKey, url) {
-  const res = await fetch(url, { method: "GET", credentials: "include", headers: { Referer: `${LIBRARY_BASE_URL}/` } });
+  const res = await fetchWithTimeout(url, {
+    method: "GET",
+    credentials: "include",
+    headers: { Referer: `${LIBRARY_BASE_URL}/` },
+  });
   const html = await res.text();
   if (!res.ok) throw new Error(`Library unavailable (HTTP ${res.status})`);
   const tokens = extractAspNetFields(html);
@@ -96,7 +117,7 @@ async function submitLogin(tokens, memberId, password) {
     txtPassword: password,
     signin: "Sign In",
   });
-  const res = await fetch(LOGIN_URL, {
+  const res = await fetchWithTimeout(LOGIN_URL, {
     method: "POST",
     credentials: "include",
     headers: { "Content-Type": "application/x-www-form-urlencoded", Referer: LOGIN_URL, Origin: LIBRARY_BASE_URL },
@@ -222,7 +243,7 @@ function parseSearchResults(payload, query) {
 
 function subjectKeyFromCourseCode(courseCode) {
   const code = String(courseCode || "").trim().toUpperCase();
-  const m = code.match(/^[A-Z]{2}\d{2}(?=[A-Z])/);
+  const m = code.match(/^(?:[A-Z]{1,3})?\d{2}(?=[A-Z])/);
   const subjectKey = m ? code.slice(m[0].length) : code;
   return subjectKey.length >= 4 ? subjectKey : code;
 }
@@ -240,14 +261,124 @@ function filterCourseKeyResults(results, query) {
   return results.filter((r) => subjectKeyFromCourseCode(r.courseCode) === courseKey);
 }
 
+const TITLE_STOPWORDS = new Set([
+  "and", "or", "of", "in", "to", "for", "with", "using", "via",
+  "the", "an", "on", "by", "from", "into", "paper", "question",
+  "papers", "esa", "isa", "laboratory", "lab", "course", "subject",
+]);
+
+const TITLE_FILLER_WORDS = new Set([
+  "introduction", "fundamentals", "principles", "basics", "basic",
+  "elements", "foundation", "foundations", "advanced", "modern", "applied",
+]);
+
+const TITLE_ABBREVS = {
+  arch: ["architecture"],
+  sw: ["software"],
+  mgmt: ["management"],
+  engg: ["engineering"],
+  eng: ["engineering"],
+  sys: ["system"],
+  prog: ["program"],
+  algo: ["algorithm"],
+  dbms: ["database", "management", "system"],
+  oops: ["object", "oriented", "program"],
+  oop: ["object", "oriented", "program"],
+};
+
+function stemTitleToken(word) {
+  let w = String(word || "").toLowerCase();
+  if (w === "oops" || w === "oop") return "oop";
+  if (w.length >= 4 && w.endsWith("ies")) return `${w.slice(0, -3)}y`;
+  if (w.length >= 4 && w.endsWith("s") && !/(ss|us|is)$/.test(w)) return w.slice(0, -1);
+  return w;
+}
+
+function tokenizeTitleWords(text, { dropFiller = false } = {}) {
+  const cleaned = String(text || "")
+    .replace(/\[[^\]]*\]/g, " ")
+    .replace(/\([A-Z0-9\s-]{4,}\)/gi, " ")
+    .replace(/s\s*\/\s*w/gi, " software ")
+    .replace(/&/g, " and ")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+  if (!cleaned) return [];
+
+  const raw = cleaned.split(/\s+/).filter(Boolean);
+  const expanded = [];
+  for (const tok of raw) {
+    if (TITLE_ABBREVS[tok]) {
+      expanded.push(...TITLE_ABBREVS[tok]);
+    } else {
+      const stemmed = stemTitleToken(tok);
+      // Avoid matching just a stray 1-letter token except known languages like "c" or "r".
+      if (stemmed.length >= 2 || stemmed === "c" || stemmed === "r") {
+        expanded.push(stemmed);
+      }
+    }
+  }
+
+  // Drop trailing/standalone Roman numerals when other words exist so "SQL I" matches "SQL".
+  const withoutRoman = expanded.filter((t) => !/^(?:i|ii|iii|iv|v)$/.test(t));
+  const pool = withoutRoman.length ? withoutRoman : expanded;
+  const nonStop = pool.filter((t) => !TITLE_STOPWORDS.has(t));
+  const base = nonStop.length ? nonStop : pool;
+  if (!dropFiller) return Array.from(new Set(base));
+  const core = base.filter((t) => !TITLE_FILLER_WORDS.has(t));
+  return Array.from(new Set(core.length ? core : base));
+}
+
+export function matchesSubjectTitle(paperTitle, subjectName, { allowSubset = false } = {}) {
+  const required = tokenizeTitleWords(subjectName, { dropFiller: true });
+  if (!required.length) return true;
+  const have = new Set(tokenizeTitleWords(paperTitle, { dropFiller: false }));
+  if (!have.size) return false;
+  let hits = 0;
+  for (const tok of required) {
+    if (have.has(tok)) hits++;
+  }
+  if (hits === required.length) return true;
+
+  // Handle syllabus titles with a secondary clause ("Software Architecture and Design Patterns")
+  // matching shorter library titles ("Software Architecture") when all main-clause tokens match.
+  const mainClause = String(subjectName || "").split(/\s+(?:and|&)\s+|\s+[-:]\s+/i)[0];
+  const mainTokens = tokenizeTitleWords(mainClause, { dropFiller: true });
+  if (mainTokens.length >= 2 && mainTokens.length < required.length) {
+    if (mainTokens.every((tok) => have.has(tok))) return true;
+  }
+
+  if (!allowSubset || required.length <= 2) {
+    return false;
+  }
+  // When course code already matched, allow 3+ word syllabus titles to match shorter
+  // library QP titles while still blocking unrelated subjects (0 hits).
+  return hits >= Math.max(2, Math.ceil(required.length * 0.5));
+}
+
+function filterResultsBySubjectName(results, subjectName, { isCodeQuery = false } = {}) {
+  const cleanSubject = normalizeText(subjectName);
+  if (!cleanSubject) return results;
+  return results.filter((r) => matchesSubjectTitle(r.title, cleanSubject, { allowSubset: isCodeQuery }));
+}
+
 function librarySearchTitle(query) {
   const ck = courseKeyFromQuery(query);
-  return ck ? `${ck})` : String(query || "");
+  if (ck) return `${ck})`;
+  // Search.aspx matches txtTitle as a SQL substring, so strip trailing subtitles
+  // after separators (&, and, -, :) when multi-word clauses would miss shorter QP titles.
+  const clean = String(query || "")
+    .replace(/\([^)]*\)/g, " ")
+    .split(/\s+(?:and|&)\s+|\s+[-:]\s+/i)[0]
+    .replace(/[^a-zA-Z0-9\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return clean || String(query || "").replace(/[^a-zA-Z0-9\s]/g, " ").replace(/\s+/g, " ").trim();
 }
 
 async function getSearchTokens(refresh) {
   // fetch search page
-  const res = await fetch(SEARCH_URL, {
+  const res = await fetchWithTimeout(SEARCH_URL, {
     method: "GET",
     credentials: "include",
     headers: { Referer: `${LIBRARY_BASE_URL}/` },
@@ -307,7 +438,7 @@ function buildPaginationPayload({ query, year, viewState, eventValidation, viewS
 }
 
 async function postSearch(formData) {
-  const res = await fetch(SEARCH_URL, {
+  const res = await fetchWithTimeout(SEARCH_URL, {
     method: "POST",
     credentials: "include",
     headers: {
@@ -348,14 +479,18 @@ function readSearchPage(responseText, query) {
 
 function appendSearchPage(entry, page) {
   const seenIds = new Set(entry.results.map((i) => i.id));
+  const seenRaw = new Set(entry.rawIds || []);
   const fresh = page.results.filter((i) => !seenIds.has(i.id));
+  const freshRaw = (page.rawIds || []).filter((id) => !seenRaw.has(id));
   const results = [...entry.results, ...fresh];
-  const complete = !page.nextCursor || fresh.length === 0;
+  // Only stop pagination when there's no next cursor OR the raw page repeated with zero new IDs;
+  // do NOT stop early solely because a filtered subset on page 1 was empty.
+  const complete = !page.nextCursor || freshRaw.length === 0;
   return {
     ...entry,
     totalResults: Math.max(page.totalResults || 0, results.length),
     results,
-    rawIds: [...(entry.rawIds || []), ...fresh.map((i) => i.id)],
+    rawIds: [...(entry.rawIds || []), ...freshRaw],
     complete,
     nextCursor: complete ? null : page.nextCursor,
   };
@@ -370,10 +505,15 @@ async function performLibrarySearch({ query, year }, { loadAllPages = false, max
   const firstPage = readSearchPage(await fetchFirstSearchPage({ query, year }), query);
   let entry = appendSearchPage({ query, year, totalResults: 0, results: [], complete: false, nextCursor: null, rawIds: [] }, firstPage);
 
-  const pageLimit = maxPages > 0 ? maxPages : (needsAllPages ? 10 : 4);
+  const pageLimit = maxPages > 0 ? maxPages : (needsAllPages ? 5 : 4);
   for (let pc = 1; pc < pageLimit && !entry.complete; pc++) {
-    const page = readSearchPage(await fetchNextSearchPage({ query, year, cursor: entry.nextCursor }), query);
-    entry = appendSearchPage(entry, page);
+    try {
+      const page = readSearchPage(await fetchNextSearchPage({ query, year, cursor: entry.nextCursor }), query);
+      entry = appendSearchPage(entry, page);
+    } catch {
+      // Return already-fetched pages instead of failing/hanging the entire search.
+      break;
+    }
   }
 
   const results = sortResultsByRecency(entry.results);
@@ -437,6 +577,15 @@ export async function searchLibraryPyqs({ query, year, subjectName }) {
   let entry = await readCachedSearch(cacheKey);
   if (!entry) {
     entry = await performLibrarySearch({ query: cleanQuery, year: cleanYear });
+    if (cleanSubjectName) {
+      const isCodeQuery = Boolean(courseKeyFromQuery(cleanQuery));
+      const filtered = filterResultsBySubjectName(entry.results, cleanSubjectName, { isCodeQuery });
+      entry = {
+        ...entry,
+        results: filtered,
+        totalResults: filtered.length,
+      };
+    }
     // Never cache an empty search — a transient library failure would otherwise
     // make the course look like it has no papers for the rest of the day.
     if (entry.results.length > 0) await writeCachedSearch(cacheKey, entry);

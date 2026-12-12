@@ -724,36 +724,90 @@
       }
     });
 
-    const prepared = [];
+    const prepared = new Array(units.length);
     const failures = [];
 
-    for (let i = 0; i < units.length; i++) {
-      if (shouldCancel && shouldCancel()) throw cancelledError();
-      const unit = units[i];
-      if (hooks.onUnit) hooks.onUnit({ unit, index: i, count: units.length });
-      try {
-        const classes = await classesForUnit(ctx, unit);
-        prepared.push({ unit, classes, groups: [], failures: [] });
-        if (!classes.length) {
-          prepared[prepared.length - 1].failures.push({
-            label: unit.name,
-            reason: "No classes found in this unit",
-          });
+    // Discover class lists across all selected units in parallel.
+    await Promise.all(
+      units.map(async (unit, i) => {
+        if (shouldCancel && shouldCancel()) throw cancelledError();
+        if (hooks.onUnit) hooks.onUnit({ unit, index: i, count: units.length });
+        try {
+          const classes = await classesForUnit(ctx, unit);
+          prepared[i] = { unit, classes, groups: [], failures: [] };
+          if (!classes.length) {
+            prepared[i].failures.push({
+              label: unit.name,
+              reason: "No classes found in this unit",
+            });
+          }
+        } catch (err) {
+          failures.push({ label: unit.name, reason: err.message || String(err) });
+          prepared[i] = { unit, classes: [], groups: [], failures: [] };
         }
-      } catch (err) {
-        failures.push({ label: unit.name, reason: err.message || String(err) });
-      }
-    }
+      })
+    );
 
-    let totalRequests = 0;
-    prepared.forEach((entry) => {
-      totalRequests += entry.classes.length * typeIds.length;
+    const tasks = [];
+    const taskResultsByUnit = prepared.map(() => []);
+    prepared.forEach((entry, unitIdx) => {
+      entry.classes.forEach((cls) => {
+        typeIds.forEach((typeId) => {
+          const slot = taskResultsByUnit[unitIdx].length;
+          taskResultsByUnit[unitIdx].push(null);
+          tasks.push({ unitIdx, slot, entry, cls, typeId });
+        });
+      });
     });
 
-    const SCAN_CONCURRENCY = 4;
+    const totalRequests = tasks.length;
+    const SCAN_CONCURRENCY = 8;
     let done = 0;
     let found = 0;
-    for (const entry of prepared) {
+    let cursor = 0;
+
+    const scanWorker = async () => {
+      while (cursor < tasks.length) {
+        if (shouldCancel && shouldCancel()) throw cancelledError();
+        const task = tasks[cursor++];
+        const { unitIdx, slot, entry, cls, typeId } = task;
+        const typeLabel = labelById[typeId] || TYPE_LABEL_BY_ID[typeId] || typeId;
+
+        try {
+          const text = await fetchHtml({
+            controllerMode: "6403",
+            actionType: "60",
+            selectedData: cls.subjectId || ctx.subjectId || ctx.courseId,
+            id: typeId,
+            unitid: cls.id,
+          });
+          const parsed = parseLinks(text, cls, typeId, typeLabel, entry.unit);
+          found += parsed.items.length;
+          taskResultsByUnit[unitIdx][slot] = { parsed, cls, typeId, typeLabel };
+        } catch (err) {
+          if ((err.message || "").indexOf("session has expired") >= 0) throw err;
+          taskResultsByUnit[unitIdx][slot] = { error: err, cls, typeId, typeLabel };
+        }
+
+        done++;
+        if (hooks.onRequest) {
+          hooks.onRequest({
+            unit: entry.unit,
+            className: cls.name,
+            typeLabel,
+            done,
+            total: totalRequests,
+            found,
+          });
+        }
+      }
+    };
+
+    await Promise.all(
+      Array.from({ length: Math.min(SCAN_CONCURRENCY, tasks.length || 1) }, scanWorker)
+    );
+
+    prepared.forEach((entry, unitIdx) => {
       const seenUrls = new Set();
       const seenLinkKeys = new Set();
       const byType = new Map();
@@ -763,57 +817,8 @@
         linksByType.set(id, []);
       });
 
-      const tasks = [];
-      for (const cls of entry.classes) {
-        for (const typeId of typeIds) {
-          tasks.push({ cls, typeId });
-        }
-      }
-
-      const taskResults = new Array(tasks.length);
-      let cursor = 0;
-      const scanWorker = async () => {
-        while (cursor < tasks.length) {
-          if (shouldCancel && shouldCancel()) throw cancelledError();
-          const idx = cursor++;
-          const { cls, typeId } = tasks[idx];
-          const typeLabel = labelById[typeId] || TYPE_LABEL_BY_ID[typeId] || typeId;
-          if (hooks.onRequest) {
-            hooks.onRequest({
-              unit: entry.unit,
-              className: cls.name,
-              typeLabel,
-              done,
-              total: totalRequests,
-              found,
-            });
-          }
-
-          try {
-            const text = await fetchHtml({
-              controllerMode: "6403",
-              actionType: "60",
-              selectedData: cls.subjectId || ctx.subjectId || ctx.courseId,
-              id: typeId,
-              unitid: cls.id,
-            });
-            taskResults[idx] = { parsed: parseLinks(text, cls, typeId, typeLabel, entry.unit), cls, typeId, typeLabel };
-          } catch (err) {
-            if ((err.message || "").indexOf("session has expired") >= 0) throw err;
-            taskResults[idx] = { error: err, cls, typeId, typeLabel };
-          }
-
-          done++;
-          if (cursor < tasks.length) await sleep(15);
-        }
-      };
-
-      await Promise.all(
-        Array.from({ length: Math.min(SCAN_CONCURRENCY, tasks.length || 1) }, scanWorker)
-      );
-
-      // Apply parsed items/links in exact class order so output & dedup stay deterministic
-      for (const res of taskResults) {
+      // Apply parsed items/links in exact class order so output & dedup stay deterministic.
+      for (const res of taskResultsByUnit[unitIdx]) {
         if (!res) continue;
         if (res.error) {
           entry.failures.push({
@@ -826,7 +831,6 @@
           if (seenUrls.has(item.url)) return;
           seenUrls.add(item.url);
           byType.get(res.typeId).push(item);
-          found++;
         });
         (res.parsed.links || []).forEach((lnk) => {
           const linkKey = `${res.typeId}:${lnk.url}`;
@@ -854,7 +858,6 @@
             typeId: id,
             typeLabel,
           });
-          found++;
         }
       });
 
@@ -863,7 +866,7 @@
         typeLabel: labelById[id] || TYPE_LABEL_BY_ID[id] || id,
         items: byType.get(id) || [],
       }));
-    }
+    });
 
     return { units: prepared, failures, typeIds, totalRequests };
   }
@@ -920,25 +923,440 @@
     await ensureScriptGroup(() => Boolean(window.pdfjsLib), "ENSURE_PDFJS_LIB", "the PDF decryption helper");
   }
 
+  // Standard PDF password padding bytes (ISO 32000-1 Section 7.6.3.3).
+  const PDF_PWD_PADDING = new Uint8Array([
+    0x28, 0xbf, 0x4e, 0x5e, 0x4e, 0x75, 0x8a, 0x41,
+    0x64, 0x00, 0x4e, 0x56, 0xff, 0xfa, 0x01, 0x08,
+    0x2e, 0x2e, 0x00, 0xb6, 0xd0, 0x68, 0x3e, 0x80,
+    0x2f, 0x0c, 0xa9, 0xfe, 0x64, 0x53, 0x69, 0x7a,
+  ]);
+
+  const MD5_S = [
+    7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22,
+    5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20,
+    4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23,
+    6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21,
+  ];
+  const MD5_K = Array.from({ length: 64 }, (_, i) => Math.floor(Math.abs(Math.sin(i + 1)) * 0x100000000) >>> 0);
+
+  function md5Bytes(input) {
+    const src = input instanceof Uint8Array ? input : new Uint8Array(input);
+    const bitLen = src.length * 8;
+    const padLen = ((56 - ((src.length + 1) % 64)) + 64) % 64;
+    const msg = new Uint8Array(src.length + 1 + padLen + 8);
+    msg.set(src, 0);
+    msg[src.length] = 0x80;
+    const dv = new DataView(msg.buffer);
+    dv.setUint32(msg.length - 8, bitLen >>> 0, true);
+    dv.setUint32(msg.length - 4, Math.floor(bitLen / 0x100000000) >>> 0, true);
+
+    let a0 = 0x67452301;
+    let b0 = 0xefcdab89;
+    let c0 = 0x98badcfe;
+    let d0 = 0x10325476;
+
+    for (let offset = 0; offset < msg.length; offset += 64) {
+      let a = a0;
+      let b = b0;
+      let c = c0;
+      let d = d0;
+      for (let i = 0; i < 64; i++) {
+        let f;
+        let g;
+        if (i < 16) {
+          f = (b & c) | (~b & d);
+          g = i;
+        } else if (i < 32) {
+          f = (d & b) | (~d & c);
+          g = (5 * i + 1) % 16;
+        } else if (i < 48) {
+          f = b ^ c ^ d;
+          g = (3 * i + 5) % 16;
+        } else {
+          f = c ^ (b | ~d);
+          g = (7 * i) % 16;
+        }
+        const word = dv.getUint32(offset + g * 4, true);
+        const temp = (a + f + MD5_K[i] + word) >>> 0;
+        const rotated = ((temp << MD5_S[i]) | (temp >>> (32 - MD5_S[i]))) >>> 0;
+        a = d;
+        d = c;
+        c = b;
+        b = (b + rotated) >>> 0;
+      }
+      a0 = (a0 + a) >>> 0;
+      b0 = (b0 + b) >>> 0;
+      c0 = (c0 + c) >>> 0;
+      d0 = (d0 + d) >>> 0;
+    }
+
+    const out = new Uint8Array(16);
+    const outDv = new DataView(out.buffer);
+    outDv.setUint32(0, a0, true);
+    outDv.setUint32(4, b0, true);
+    outDv.setUint32(8, c0, true);
+    outDv.setUint32(12, d0, true);
+    return out;
+  }
+
+  function rc4Crypt(key, data) {
+    const s = new Uint8Array(256);
+    for (let i = 0; i < 256; i++) s[i] = i;
+    let j = 0;
+    for (let i = 0; i < 256; i++) {
+      j = (j + s[i] + key[i % key.length]) & 0xff;
+      const tmp = s[i];
+      s[i] = s[j];
+      s[j] = tmp;
+    }
+    const out = new Uint8Array(data.length);
+    let a = 0;
+    let b = 0;
+    for (let i = 0; i < data.length; i++) {
+      a = (a + 1) & 0xff;
+      b = (b + s[a]) & 0xff;
+      const tmp = s[a];
+      s[a] = s[b];
+      s[b] = tmp;
+      out[i] = data[i] ^ s[(s[a] + s[b]) & 0xff];
+    }
+    return out;
+  }
+
+  function bytesToHex(bytes) {
+    let hex = "";
+    for (let i = 0; i < bytes.length; i++) {
+      hex += bytes[i].toString(16).padStart(2, "0");
+    }
+    return hex;
+  }
+
+  function bytesEqual(a, b, len) {
+    if (!a || !b || a.length < len || b.length < len) return false;
+    for (let i = 0; i < len; i++) {
+      if (a[i] !== b[i]) return false;
+    }
+    return true;
+  }
+
+  function objectKeyFor(fileKey, objNum, genNum, isAes) {
+    const extra = isAes ? 9 : 5;
+    const seed = new Uint8Array(fileKey.length + extra);
+    seed.set(fileKey, 0);
+    let p = fileKey.length;
+    seed[p++] = objNum & 0xff;
+    seed[p++] = (objNum >> 8) & 0xff;
+    seed[p++] = (objNum >> 16) & 0xff;
+    seed[p++] = genNum & 0xff;
+    seed[p++] = (genNum >> 8) & 0xff;
+    if (isAes) {
+      seed[p++] = 0x73; // 's'
+      seed[p++] = 0x41; // 'A'
+      seed[p++] = 0x6c; // 'l'
+      seed[p++] = 0x54; // 'T'
+    }
+    const digest = md5Bytes(seed);
+    return digest.slice(0, Math.min(16, fileKey.length + 5));
+  }
+
+  function subtleCrypto() {
+    return typeof globalThis !== "undefined" && globalThis.crypto && globalThis.crypto.subtle
+      ? globalThis.crypto.subtle
+      : null;
+  }
+
+  async function decryptObjectBytes(fileKey, objNum, genNum, mode, rawBytes) {
+    if (mode === "identity") return rawBytes;
+    const data = rawBytes instanceof Uint8Array ? rawBytes : new Uint8Array(rawBytes);
+    if (!data.length) return data;
+
+    if (mode === "v2") {
+      return rc4Crypt(objectKeyFor(fileKey, objNum, genNum, false), data);
+    }
+
+    if (mode === "aes128") {
+      if (data.length <= 16) return new Uint8Array(0);
+      const subtle = subtleCrypto();
+      if (!subtle) throw new Error("WebCrypto unavailable for AES decryption");
+      const iv = data.slice(0, 16);
+      const ct = data.slice(16);
+      const objKey = objectKeyFor(fileKey, objNum, genNum, true);
+      const cryptoKey = await subtle.importKey("raw", objKey, { name: "AES-CBC" }, false, ["decrypt"]);
+      const plain = await subtle.decrypt({ name: "AES-CBC", iv }, cryptoKey, ct);
+      return new Uint8Array(plain);
+    }
+
+    throw new Error(`Unsupported PDF crypt mode: ${mode}`);
+  }
+
+  // Decrypt standard owner-locked PDFs (RC4-40/128 or AES-128 with empty user
+  // password) natively inside pdf-lib so pages stay crisp vector graphics and
+  // merge in milliseconds without rasterizing every slide to JPEG.
+  async function decryptLockedPdfAndCopy(bytes, target, shouldCancel) {
+    const PDFLib = window.PDFLib;
+    const {
+      PDFDocument,
+      PDFName,
+      PDFDict,
+      PDFArray,
+      PDFString,
+      PDFHexString,
+      PDFRawStream,
+      PDFNumber,
+      PDFBool,
+      PDFRef,
+    } = PDFLib;
+
+    let encDoc;
+    try {
+      encDoc = await PDFDocument.load(bytes, {
+        ignoreEncryption: true,
+        updateMetadata: false,
+      });
+    } catch {
+      return null;
+    }
+
+    try {
+      if (!encDoc || !encDoc.getPageCount || encDoc.getPageCount() === 0) return null;
+
+      const ctx = encDoc.context;
+      const encEntry = ctx.trailerInfo && ctx.trailerInfo.Encrypt;
+      if (!encEntry) return null;
+
+      const encryptDict = ctx.lookupMaybe(encEntry, PDFDict);
+      if (!encryptDict) return null;
+
+      const filter = encryptDict.lookupMaybe(PDFName.of("Filter"), PDFName);
+      if (filter && filter !== PDFName.of("Standard")) return null;
+
+      const vNum = encryptDict.lookupMaybe(PDFName.of("V"), PDFNumber);
+      const rNum = encryptDict.lookupMaybe(PDFName.of("R"), PDFNumber);
+      const oObj = encryptDict.lookup(PDFName.of("O"));
+      const uObj = encryptDict.lookup(PDFName.of("U"));
+      const pNum = encryptDict.lookupMaybe(PDFName.of("P"), PDFNumber);
+      if (!vNum || !rNum || !oObj || !uObj || !pNum) return null;
+
+      const V = vNum.asNumber();
+      const R = rNum.asNumber();
+      if ((V !== 1 && V !== 2 && V !== 4) || (R !== 2 && R !== 3 && R !== 4)) {
+        return null;
+      }
+
+      const O = typeof oObj.asBytes === "function" ? oObj.asBytes() : null;
+      const U = typeof uObj.asBytes === "function" ? uObj.asBytes() : null;
+      if (!O || !U || O.length < 32 || U.length < 32) return null;
+
+      const idArr = ctx.trailerInfo.ID ? ctx.lookupMaybe(ctx.trailerInfo.ID, PDFArray) : null;
+      const id0Obj = idArr && idArr.size() > 0 ? idArr.get(0) : null;
+      const id0 = id0Obj && typeof id0Obj.asBytes === "function" ? id0Obj.asBytes() : new Uint8Array(0);
+
+      const emObj = encryptDict.lookupMaybe(PDFName.of("EncryptMetadata"), PDFBool);
+      const encryptMetadata = emObj ? emObj.asBoolean() : true;
+
+      let stmMode = "v2";
+      let strMode = "v2";
+      let keyLenBits = 128;
+
+      if (V === 1) {
+        keyLenBits = 40;
+      } else if (V === 2) {
+        const lenObj = encryptDict.lookupMaybe(PDFName.of("Length"), PDFNumber);
+        keyLenBits = lenObj ? lenObj.asNumber() : 128;
+      } else if (V === 4) {
+        const cfDict = encryptDict.lookupMaybe(PDFName.of("CF"), PDFDict);
+        const resolveCf = (keyName) => {
+          const cfName = encryptDict.lookupMaybe(PDFName.of(keyName), PDFName);
+          if (!cfName || cfName === PDFName.of("Identity")) return { mode: "identity", bits: 128 };
+          if (!cfDict) return null;
+          const entryDict = cfDict.lookupMaybe(cfName, PDFDict);
+          if (!entryDict) return null;
+          const cfm = entryDict.lookupMaybe(PDFName.of("CFM"), PDFName);
+          const lObj = entryDict.lookupMaybe(PDFName.of("Length"), PDFNumber);
+          const lVal = lObj ? lObj.asNumber() : 16;
+          const bits = lVal <= 32 ? lVal * 8 : lVal;
+          if (cfm === PDFName.of("AESV2")) return { mode: "aes128", bits };
+          if (cfm === PDFName.of("V2")) return { mode: "v2", bits };
+          if (cfm === PDFName.of("None")) return { mode: "identity", bits };
+          return null;
+        };
+        const stmInfo = resolveCf("StmF");
+        const strInfo = resolveCf("StrF");
+        if (!stmInfo || !strInfo) return null;
+        stmMode = stmInfo.mode;
+        strMode = strInfo.mode;
+        const lenObj = encryptDict.lookupMaybe(PDFName.of("Length"), PDFNumber);
+        keyLenBits = lenObj ? lenObj.asNumber() : Math.max(stmInfo.bits, strInfo.bits, 128);
+      }
+
+      const keyLenBytes = Math.max(5, Math.min(16, Math.floor(keyLenBits / 8)));
+      if ((stmMode === "aes128" || strMode === "aes128") && !subtleCrypto()) return null;
+
+      // Algorithm 2: compute encryption key for empty user password "".
+      const pVal = pNum.asNumber() | 0;
+      const tailLen = R >= 4 && !encryptMetadata ? 4 : 0;
+      const kInput = new Uint8Array(32 + 32 + 4 + id0.length + tailLen);
+      kInput.set(PDF_PWD_PADDING, 0);
+      kInput.set(O.subarray(0, 32), 32);
+      kInput[64] = pVal & 0xff;
+      kInput[65] = (pVal >> 8) & 0xff;
+      kInput[66] = (pVal >> 16) & 0xff;
+      kInput[67] = (pVal >>> 24) & 0xff;
+      kInput.set(id0, 68);
+      if (tailLen) {
+        const t = 68 + id0.length;
+        kInput[t] = 0xff;
+        kInput[t + 1] = 0xff;
+        kInput[t + 2] = 0xff;
+        kInput[t + 3] = 0xff;
+      }
+
+      let digest = md5Bytes(kInput);
+      if (R >= 3) {
+        for (let i = 0; i < 50; i++) {
+          digest = md5Bytes(digest.subarray(0, keyLenBytes));
+        }
+      }
+      const fileKey = digest.slice(0, keyLenBytes);
+
+      // Verify empty user password against /U before modifying any objects.
+      if (R === 2) {
+        const expected = rc4Crypt(fileKey, PDF_PWD_PADDING);
+        if (!bytesEqual(expected, U, 32)) return null;
+      } else {
+        const uSeed = new Uint8Array(PDF_PWD_PADDING.length + id0.length);
+        uSeed.set(PDF_PWD_PADDING, 0);
+        uSeed.set(id0, PDF_PWD_PADDING.length);
+        let uCheck = rc4Crypt(fileKey, md5Bytes(uSeed));
+        for (let i = 1; i <= 19; i++) {
+          const iterKey = new Uint8Array(fileKey.length);
+          for (let j = 0; j < fileKey.length; j++) iterKey[j] = fileKey[j] ^ i;
+          uCheck = rc4Crypt(iterKey, uCheck);
+        }
+        if (!bytesEqual(uCheck, U, 16)) return null;
+      }
+
+      const encRefObjNum = encEntry instanceof PDFRef ? encEntry.objectNumber : -1;
+
+      const streamHasIdentityCrypt = (dict) => {
+        if (!dict) return false;
+        const f = dict.lookup(PDFName.of("Filter"));
+        if (f === PDFName.of("Crypt")) {
+          const dp = dict.lookupMaybe(PDFName.of("DecodeParms"), PDFDict);
+          const name = dp && dp.lookupMaybe(PDFName.of("Name"), PDFName);
+          return !name || name === PDFName.of("Identity");
+        }
+        if (f instanceof PDFArray) {
+          const arr = f.asArray();
+          const dpArr = dict.lookupMaybe(PDFName.of("DecodeParms"), PDFArray);
+          for (let idx = 0; idx < arr.length; idx++) {
+            if (arr[idx] === PDFName.of("Crypt")) {
+              const dp = dpArr ? dpArr.lookupMaybe(idx, PDFDict) : null;
+              const name = dp && dp.lookupMaybe(PDFName.of("Name"), PDFName);
+              if (!name || name === PDFName.of("Identity")) return true;
+            }
+          }
+        }
+        return false;
+      };
+
+      const decryptStringsInContainer = async (container, objNum, genNum) => {
+        if (strMode === "identity") return;
+        if (container instanceof PDFDict) {
+          for (const [k, v] of container.entries()) {
+            if (v instanceof PDFString || v instanceof PDFHexString) {
+              const plain = await decryptObjectBytes(fileKey, objNum, genNum, strMode, v.asBytes());
+              container.set(k, PDFHexString.of(bytesToHex(plain)));
+            } else if (v instanceof PDFDict || v instanceof PDFArray) {
+              await decryptStringsInContainer(v, objNum, genNum);
+            }
+          }
+        } else if (container instanceof PDFArray) {
+          for (let i = 0; i < container.size(); i++) {
+            const v = container.get(i);
+            if (v instanceof PDFString || v instanceof PDFHexString) {
+              const plain = await decryptObjectBytes(fileKey, objNum, genNum, strMode, v.asBytes());
+              container.set(i, PDFHexString.of(bytesToHex(plain)));
+            } else if (v instanceof PDFDict || v instanceof PDFArray) {
+              await decryptStringsInContainer(v, objNum, genNum);
+            }
+          }
+        }
+      };
+
+      const indirectList = ctx.enumerateIndirectObjects();
+      const jobs = [];
+      for (const [ref, obj] of indirectList) {
+        if (ref === encEntry || ref.objectNumber === encRefObjNum) continue;
+        jobs.push(
+          (async () => {
+            if (shouldCancel && shouldCancel()) throw cancelledError();
+            if (obj instanceof PDFRawStream) {
+              const sType = obj.dict.lookupMaybe(PDFName.of("Type"), PDFName);
+              if (sType === PDFName.of("XRef")) return;
+              await decryptStringsInContainer(obj.dict, ref.objectNumber, ref.generationNumber);
+              if (!encryptMetadata && sType === PDFName.of("Metadata")) return;
+              if (stmMode !== "identity" && !streamHasIdentityCrypt(obj.dict)) {
+                const plainStream = await decryptObjectBytes(
+                  fileKey,
+                  ref.objectNumber,
+                  ref.generationNumber,
+                  stmMode,
+                  obj.contents
+                );
+                obj.contents = plainStream;
+                obj.dict.set(PDFName.of("Length"), PDFNumber.of(plainStream.length));
+              }
+            } else if (obj instanceof PDFString || obj instanceof PDFHexString) {
+              if (strMode !== "identity") {
+                const plain = await decryptObjectBytes(
+                  fileKey,
+                  ref.objectNumber,
+                  ref.generationNumber,
+                  strMode,
+                  obj.asBytes()
+                );
+                ctx.assign(ref, PDFHexString.of(bytesToHex(plain)));
+              }
+            } else if (obj instanceof PDFDict || obj instanceof PDFArray) {
+              await decryptStringsInContainer(obj, ref.objectNumber, ref.generationNumber);
+            }
+          })()
+        );
+      }
+
+      await Promise.all(jobs);
+      delete ctx.trailerInfo.Encrypt;
+
+      const pages = await target.copyPages(encDoc, encDoc.getPageIndices());
+      pages.forEach((page) => target.addPage(page));
+      return pages.length;
+    } catch (err) {
+      if (isFatal(err)) throw err;
+      return null;
+    }
+  }
+
   async function mergeEncryptedPdfViaPdfJs(bytes, target, shouldCancel) {
     await ensurePdfJs();
     const copy = new Uint8Array(bytes.slice(0));
     const loadingTask = window.pdfjsLib.getDocument({ data: copy, disableWorker: true });
     const pdfDoc = await loadingTask.promise;
-    const canvas = document.createElement("canvas");
-    const ctx = canvas.getContext("2d", { alpha: false });
+    const canvases = [document.createElement("canvas"), document.createElement("canvas")];
+    const ctxs = canvases.map((c) => c.getContext("2d", { alpha: false }));
     let count = 0;
 
     try {
+      let pendingEmbed = null;
       for (let p = 1; p <= pdfDoc.numPages; p++) {
         if (shouldCancel && shouldCancel()) throw cancelledError();
+        const slot = (p - 1) & 1;
+        const canvas = canvases[slot];
+        const ctx = ctxs[slot];
+
         const page = await pdfDoc.getPage(p);
         const baseVp = page.getViewport({ scale: 1 });
-        const scale = Math.min(
-          1.5,
-          1360 / Math.max(baseVp.width, 1),
-          Math.max(1.15, 1100 / Math.max(baseVp.width, 1))
-        );
+        const scale = Math.min(1.25, 1100 / Math.max(baseVp.width, 1));
         const renderVp = page.getViewport({ scale });
         canvas.width = Math.max(1, Math.round(renderVp.width));
         canvas.height = Math.max(1, Math.round(renderVp.height));
@@ -948,19 +1366,26 @@
         await page.render({ canvasContext: ctx, viewport: renderVp }).promise;
         page.cleanup();
 
-        const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.82));
-        if (!blob) throw new Error("Could not encode decrypted page");
-        const jpgBuf = await blob.arrayBuffer();
-        const img = await target.embedJpg(jpgBuf);
-        const outPage = target.addPage([baseVp.width, baseVp.height]);
-        outPage.drawImage(img, { x: 0, y: 0, width: baseVp.width, height: baseVp.height });
+        const prevPromise = pendingEmbed;
+        pendingEmbed = (async () => {
+          const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.78));
+          if (!blob) throw new Error("Could not encode decrypted page");
+          const jpgBuf = await blob.arrayBuffer();
+          const img = await target.embedJpg(jpgBuf);
+          if (prevPromise) await prevPromise;
+          const outPage = target.addPage([baseVp.width, baseVp.height]);
+          outPage.drawImage(img, { x: 0, y: 0, width: baseVp.width, height: baseVp.height });
+        })();
         count++;
         if (p % 6 === 0) await sleep(0);
       }
+      if (pendingEmbed) await pendingEmbed;
       return count;
     } finally {
-      canvas.width = 0;
-      canvas.height = 0;
+      canvases.forEach((c) => {
+        c.width = 0;
+        c.height = 0;
+      });
       try {
         await pdfDoc.destroy();
       } catch {
@@ -1281,7 +1706,9 @@
         return await directFetchBytes(item.url);
       } catch (err) {
         lastError = err;
-        if (attempt === 0) await sleep(250);
+        // A TypeError usually indicates CORS/network block; skip pointless retry and fall back cleanly.
+        if (err && err.name === "TypeError") break;
+        if (attempt === 0) await sleep(120);
       }
     }
 
@@ -1407,7 +1834,7 @@
     });
 
     const total = allItems.length;
-    const PREFETCH_AHEAD = 3;
+    const PREFETCH_AHEAD = 8;
     const itemIndexMap = new Map();
     allItems.forEach((entry, idx) => itemIndexMap.set(entry.item, idx));
     const prefetchMap = new Map();
@@ -1436,6 +1863,8 @@
       if (result && result.__prefetchErr) throw result.__prefetchErr;
       return result;
     };
+
+    if (allItems.length) startPrefetchWindow(-1);
     const tooLarge = () => {
       const err = new Error(
         `This selection is larger than ${Math.round(MAX_BYTES / (1024 * 1024))} MB. Pick fewer units or files.`
@@ -1611,9 +2040,15 @@
               } catch (mergeError) {
                 if (/encrypt/i.test(String(mergeError && mergeError.message))) {
                   try {
-                    const decryptedPages = await mergeEncryptedPdfViaPdfJs(file.bytes, target, shouldCancel);
-                    pdfCount++;
-                    pdfPages += decryptedPages;
+                    const vectorPages = await decryptLockedPdfAndCopy(file.bytes, target, shouldCancel);
+                    if (vectorPages && vectorPages > 0) {
+                      pdfCount++;
+                      pdfPages += vectorPages;
+                    } else {
+                      const decryptedPages = await mergeEncryptedPdfViaPdfJs(file.bytes, target, shouldCancel);
+                      pdfCount++;
+                      pdfPages += decryptedPages;
+                    }
                   } catch (decryptErr) {
                     if (isFatal(decryptErr)) throw decryptErr;
                     originalsAdd(entry.unit, i, group, item.title, file.bytes, ".pdf");
@@ -1772,6 +2207,9 @@
       courseParts,
       dispositionFilename,
       absoluteUrl,
+      md5Bytes,
+      rc4Crypt,
+      decryptLockedPdfAndCopy,
     },
   };
 })();

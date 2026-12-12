@@ -67,7 +67,7 @@
 
   /* ── course code → library subject key (PESU-MAX) ────── */
 
-  const SCHEME_PATTERN = /^[A-Z]{2}\d{2}(?=[A-Z])/;
+  const SCHEME_PATTERN = /^(?:[A-Z]{1,3})?\d{2}(?=[A-Z])/;
 
   function subjectKeyFromCourseCode(courseCode) {
     const code = String(courseCode || "").trim().toUpperCase();
@@ -90,52 +90,118 @@
     return keys;
   }
 
-  function runPyqSearch(course, onDone) {
+  function searchLibrary(query, subjectName) {
+    return new Promise((resolve) => {
+      if (!chrome.runtime?.id) {
+        resolve([]);
+        return;
+      }
+      let settled = false;
+      const done = (rows) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(rows);
+      };
+      const timer = setTimeout(() => done([]), 20000);
+      try {
+        chrome.runtime.sendMessage(
+          { action: "searchLibraryPyqs", query, year: "", subjectName: subjectName || "" },
+          (res) => {
+            if (chrome.runtime?.lastError || !res || !res.ok) {
+              done([]);
+              return;
+            }
+            const data = res.data || {};
+            const mapped = (data.results || []).map((r) => ({
+              title: r.title,
+              year: r.year || 0,
+              href: r.downloadUrl || "",
+            }));
+            done(mapped);
+          }
+        );
+      } catch {
+        done([]);
+      }
+    });
+  }
+
+  function mergePyqResults(lists) {
+    const seen = new Set();
+    const merged = [];
+    lists.forEach((items) => {
+      (items || []).forEach((item) => {
+        const key = (item.href || item.title || "").toLowerCase();
+        if (!key || seen.has(key)) return;
+        seen.add(key);
+        merged.push(item);
+      });
+    });
+    merged.sort((a, b) => (b.year || 0) - (a.year || 0));
+    return merged;
+  }
+
+  async function runPyqSearch(course, onDone) {
     const code = String(course.code || "").trim().toUpperCase();
     const title = String(course.title || "").trim();
     const keys = searchKeysForCode(code);
-    const queries = [];
-    keys.forEach((k) => queries.push(k));
-    if (code && queries.indexOf(code) === -1) queries.push(code);
-    if (title) queries.push(title);
-    if (queries.length === 0) {
-      onDone([], PYQ_BASE, "", false);
-      return;
-    }
+    const primaryCode = keys[0] || code;
 
-    let fallback = null;
-    let index = 0;
-    const next = () => {
-      if (index >= queries.length) {
-        if (fallback) onDone(fallback.results, fallback.url, fallback.query, true);
-        else onDone([], PYQ_BASE, queries[0], false);
+    try {
+      // Run ONE primary code query first (fast path, preserves normal speed).
+      // subjectName enforces AND matching so wrong subjects reusing the same code
+      // (e.g. UQ26CA641A Data Science vs old Operating Systems) are filtered out.
+      if (primaryCode && title) {
+        const codeMatches = await searchLibrary(primaryCode, title);
+        if (codeMatches.length > 0) {
+          onDone(codeMatches, PYQ_BASE, primaryCode, false);
+          return;
+        }
+
+        // Only if the primary code had no subject-matching papers (e.g. code was
+        // reassigned from another subject or has older codes), search by title
+        // or the stripped key.
+        const titleMatches = await searchLibrary(title, title);
+        if (titleMatches.length > 0) {
+          onDone(mergePyqResults([titleMatches]), PYQ_BASE, title, true);
+          return;
+        }
+
+        const altKey = keys[1];
+        if (altKey && altKey !== primaryCode) {
+          const altMatches = await searchLibrary(altKey, title);
+          if (altMatches.length > 0) {
+            onDone(altMatches, PYQ_BASE, altKey, false);
+            return;
+          }
+        }
+
+        onDone([], PYQ_BASE, primaryCode, false);
         return;
       }
-      const query = queries[index++];
-      chrome.runtime.sendMessage(
-        { action: "searchLibraryPyqs", query, year: "", subjectName: "" },
-        (res) => {
-          if (!res || !res.ok) {
-            next();
-            return;
-          }
-          const data = res.data || {};
-          const mapped = (data.results || []).map((r) => ({
-            title: r.title,
-            href: r.downloadUrl || "",
-          }));
-          if (mapped.length > 0) {
-            onDone(mapped, PYQ_BASE, query, false);
-            return;
-          }
-          if ((data.results || []).length > 0 && !fallback) {
-            fallback = { results: mapped, url: PYQ_BASE, query };
-          }
-          next();
+
+      const queries = [];
+      keys.forEach((k) => queries.push(k));
+      if (code && queries.indexOf(code) === -1) queries.push(code);
+      if (title) queries.push(title);
+      if (queries.length === 0) {
+        onDone([], PYQ_BASE, "", false);
+        return;
+      }
+
+      for (let i = 0; i < queries.length; i++) {
+        const query = queries[i];
+        const mapped = await searchLibrary(query, title);
+        if (mapped.length > 0) {
+          onDone(mapped, PYQ_BASE, query, false);
+          return;
         }
-      );
-    };
-    next();
+      }
+      onDone([], PYQ_BASE, queries[0], false);
+    } catch {
+      onDone([], PYQ_BASE, primaryCode || title, false);
+    }
   }
 
   /* ───────────── QP view / download ───────────── */
@@ -401,9 +467,19 @@ a.pqp-name:hover{color:#1f4d3a;text-decoration:underline;text-underline-offset:2
         input.focus();
         return;
       }
-      // A course code is searched by code; anything else is a keyword query.
-      if (COURSE_CODE_SHAPE.test(v)) onPick({ code: v.toUpperCase(), title: "" });
-      else onPick({ code: "", title: v });
+      // Handle pure code ("UQ26CA641A"), pure title ("Data Science"), or "UQ26CA641A Data Science".
+      const tokens = v.split(/\s+/);
+      const firstCode = COURSE_CODE_SHAPE.test(tokens[0] || "") ? tokens[0].toUpperCase() : "";
+      const lastCode = !firstCode && tokens.length > 1 && COURSE_CODE_SHAPE.test(tokens[tokens.length - 1] || "")
+        ? tokens[tokens.length - 1].toUpperCase()
+        : "";
+      if (firstCode) {
+        onPick({ code: firstCode, title: tokens.slice(1).join(" ").trim() });
+      } else if (lastCode) {
+        onPick({ code: lastCode, title: tokens.slice(0, -1).join(" ").trim() });
+      } else {
+        onPick({ code: "", title: v });
+      }
     });
     body.appendChild(form);
     p.appendChild(body);
@@ -546,7 +622,7 @@ a.pqp-name:hover{color:#1f4d3a;text-decoration:underline;text-underline-offset:2
 
   function injectInlinePyqLinks() {
     courseRows().forEach((row) => {
-      if (row.dataset.pesuPyq === "1") return;
+      if (row.querySelector(".pqp-link")) return;
       const code = courseCode(row);
       const title = courseTitle(row);
       if (!code && !title) return;
@@ -565,8 +641,9 @@ a.pqp-name:hover{color:#1f4d3a;text-decoration:underline;text-underline-offset:2
       link.addEventListener("click", (e) => {
         e.preventDefault();
         e.stopPropagation();
-        // Search by course code, not by the (often unfindable) title.
-        pickCourse({ code, title });
+        // Read live row code/title at click time so switching semesters in-place
+        // never searches using stale subject data from an earlier semester.
+        pickCourse({ code: courseCode(row) || code, title: courseTitle(row) || title });
       });
       // Avoid triggering row onclick.
       link.addEventListener("mousedown", (e) => e.stopPropagation());
