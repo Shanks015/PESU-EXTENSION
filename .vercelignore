@@ -1,0 +1,6 @@
+tests/
+_metadata/
+session-*.md
+site/dist/
+eng.traineddata.gz
+.freebuff/

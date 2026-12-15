@@ -35,6 +35,15 @@
     authTab: "password",
     otpSent: false,
     otpStatus: "",
+    otpValue: "", // mobile/email typed before the panel rebuilds
+    otpCode: "", // 4-digit code typed so far
+    otpLoginType: "", // "1" mobile, "2" email, as used by the send call
+    credentialsSaved: false,
+    credentialsInvalid: false,
+    loginError: "",
+    savedUsername: "",
+    autoPrompted: false, // the form was opened once by itself this page load
+    retryingAuth: false,
     calYear: null,
     calMonth: null, // 0..11
     selectedDateKey: "", // YYYY-MM-DD (IST)
@@ -652,6 +661,16 @@
         outline: 2px solid #1d4ed8;
         outline-offset: -1px;
       }
+      .pesu-cal-cell-today { border-color: #1d4ed8; }
+      .pesu-cal-today-tag {
+        font-size: 9px;
+        font-weight: 700;
+        line-height: 1.1;
+        color: #1d4ed8;
+        white-space: nowrap;
+      }
+      html.pesu-dark-mode .pesu-cal-cell-today { border-color: #d3a963; }
+      html.pesu-dark-mode .pesu-cal-today-tag { color: #d3a963; }
       html.pesu-dark-mode .pesu-cal-cell {
         background: #212226;
         border-color: #34363b;
@@ -893,11 +912,12 @@
   function ensureSelectedCalendarPosition(byDate) {
     const keys = Array.from(byDate.keys()).sort();
     const today = istTodayParts();
-    if (!state.selectedDateKey || (!state.userPickedDate && keys.length && !byDate.has(state.selectedDateKey))) {
-      state.selectedDateKey = keys.length ? keys[keys.length - 1] : today.key;
+    if (!state.selectedDateKey || (!state.userPickedDate && !byDate.has(state.selectedDateKey))) {
+      // Open on today's date, not on the latest day that has class records.
+      state.selectedDateKey = today.key || (keys.length ? keys[keys.length - 1] : "");
     }
     if (state.calYear === null || state.calMonth === null) {
-      const refKey = keys.length ? keys[keys.length - 1] : today.key;
+      const refKey = state.selectedDateKey || (keys.length ? keys[keys.length - 1] : today.key);
       const m = refKey.match(/^(\d{4})-(\d{2})-/);
       if (m) {
         state.calYear = parseInt(m[1], 10);
@@ -1272,18 +1292,44 @@
       const top = el("div", "pesu-da-top");
       const left = el("div", "pesu-da-title-wrap");
       left.appendChild(el("span", "pesu-da-title", "Day-by-Day Calendar"));
-      left.appendChild(
-        el("span", "pesu-da-meta", "Syncs automatically on your next PESU Academy login")
+      const metaText = state.credentialsInvalid
+        ? "Saved password was rejected - it may have changed. Enter the new one once."
+        : state.credentialsSaved
+        ? state.loginError || "Could not sign in automatically."
+        : "Sign in once. The password stays on this device and is reused automatically.";
+      left.appendChild(el("span", "pesu-da-meta", metaText));
+
+      const actions = el("div", "pesu-da-chips");
+      if (state.credentialsSaved && !state.credentialsInvalid) {
+        const retryBtn = el("button", "pesu-da-btn", "Retry sign-in");
+        retryBtn.type = "button";
+        retryBtn.title = "Try the saved password again";
+        retryBtn.disabled = state.loading;
+        retryBtn.addEventListener("click", async () => {
+          const ok = await autoLoginNow(true);
+          if (ok) await syncAllReports(true);
+        });
+        actions.appendChild(retryBtn);
+      }
+      const btn = el(
+        "button",
+        "pesu-da-btn pesu-da-btn-primary",
+        state.authOpen
+          ? "Close"
+          : state.credentialsInvalid
+          ? "Update password"
+          : "Unlock now"
       );
-      const btn = el("button", "pesu-da-btn pesu-da-btn-primary", state.authOpen ? "Close" : "Unlock now");
       btn.type = "button";
       btn.addEventListener("click", () => {
         state.authOpen = !state.authOpen;
         state.error = "";
         renderAll();
       });
+      actions.appendChild(btn);
+
       top.appendChild(left);
-      top.appendChild(btn);
+      top.appendChild(actions);
       wrap.appendChild(top);
       if (state.error) wrap.appendChild(el("div", "pesu-da-error", state.error));
       if (state.authOpen) wrap.appendChild(renderAuthSection());
@@ -1397,6 +1443,7 @@
 
     for (let d = 1; d <= daysInMonth; d++) {
       const dKey = `${state.calYear}-${String(state.calMonth + 1).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+      const isToday = dKey === istTodayParts().key;
       const entries = byDate.get(dKey) || [];
       let p = 0;
       let a = 0;
@@ -1411,10 +1458,12 @@
       else if (p === 0 && a > 0) cellCls += " pesu-cal-cell-absent";
       else cellCls += " pesu-cal-cell-mixed";
 
+      if (isToday) cellCls += " pesu-cal-cell-today";
       if (state.selectedDateKey === dKey) cellCls += " pesu-cal-cell-selected";
 
       const cell = el("button", cellCls);
       cell.type = "button";
+      if (isToday) cell.title = "Today";
       cell.appendChild(el("span", "pesu-cal-dnum", String(d)));
 
       if (entries.length) {
@@ -1432,6 +1481,7 @@
         }
         cell.appendChild(el("span", dotCls, dotText));
       }
+      if (isToday) cell.appendChild(el("span", "pesu-cal-today-tag", "Today"));
 
       cell.addEventListener("click", () => {
         state.userPickedDate = true;
@@ -1468,8 +1518,11 @@
       else if (Number(e.Status) === 2) dAbsent++;
     }
 
+    const selectedIsToday = state.selectedDateKey === istTodayParts().key;
     const dayHead = el("div", "pesu-da-drawer-head");
-    dayHead.appendChild(el("div", "pesu-da-title", labelFromDateKey(state.selectedDateKey)));
+    dayHead.appendChild(
+      el("div", "pesu-da-title", (selectedIsToday ? "Today - " : "") + labelFromDateKey(state.selectedDateKey))
+    );
 
     const dayChips = el("div", "pesu-da-chips");
     const mkDayFilter = (key, label) => {
@@ -1545,6 +1598,44 @@
 
   /* ───────────── actions ───────────── */
 
+  // Use the saved password to sign in without any form. Returns true when a
+  // working session was restored.
+  async function autoLoginNow(showFeedback) {
+    if (state.retryingAuth) return false;
+    state.retryingAuth = true;
+    if (showFeedback) {
+      state.loading = true;
+      state.error = "";
+      renderAll();
+    }
+
+    const res = await sendMsg({ action: "PESU_ATT_AUTO_LOGIN" });
+    state.retryingAuth = false;
+    if (showFeedback) state.loading = false;
+
+    if (res.ok) {
+      state.connected = true;
+      state.expired = false;
+      state.user = res.user || state.user;
+      state.credentialsSaved = true;
+      state.credentialsInvalid = false;
+      state.loginError = "";
+      state.autoPrompted = false;
+      state.authOpen = false;
+      renderAll();
+      return true;
+    }
+
+    state.credentialsSaved = !!res.credentialsSaved;
+    state.credentialsInvalid = !!res.credentialsInvalid;
+    state.loginError = res.error || state.loginError;
+    if (showFeedback) {
+      state.error = res.error || "Automatic sign-in failed.";
+      renderAll();
+    }
+    return false;
+  }
+
   async function syncAllReports(forceRefresh = false) {
     state.loading = true;
     state.error = "";
@@ -1564,17 +1655,43 @@
       state.reportsBySubjectId = res.subjects || state.reportsBySubjectId;
       state.fetchedAt = res.fetchedAt || Date.now();
     } else {
-      if (res.code === "SESSION_EXPIRED") {
-        state.expired = true;
-      } else if (res.code === "NOT_CONNECTED") {
-        state.connected = false;
+      if (res.code === "SESSION_EXPIRED" || res.code === "NOT_CONNECTED") {
+        if (res.code === "NOT_CONNECTED") state.connected = false;
+        state.error = res.error || "Could not fetch day-to-day attendance.";
+
+        // The session died mid-sync: sign in again with the saved password and
+        // retry once, so the user never has to press anything.
+        const recovered = await autoLoginNow(false);
+        if (recovered) {
+          const retry = await sendMsg({
+            action: "PESU_ATT_FETCH_ALL_REPORTS",
+            batchClassId: state.batchClassId,
+            semIndexVal: state.semIndexVal,
+            forceRefresh: true,
+          });
+          if (retry.ok) {
+            state.expired = false;
+            state.error = "";
+            state.listData = retry.listData || state.listData;
+            state.reportsBySubjectId = retry.subjects || state.reportsBySubjectId;
+            state.fetchedAt = retry.fetchedAt || Date.now();
+            renderAll();
+            return;
+          }
+          state.error = retry.error || state.error;
+          if (retry.code === "SESSION_EXPIRED") state.expired = true;
+        } else if (state.credentialsInvalid) {
+          state.expired = false;
+          state.authOpen = true;
+        }
+      } else {
+        state.error = res.error || "Could not fetch day-to-day attendance.";
       }
       if (res.cached) {
         state.listData = res.cached.listData || state.listData;
         state.reportsBySubjectId = res.cached.subjects || state.reportsBySubjectId;
         state.fetchedAt = res.cached.fetchedAt || state.fetchedAt;
       }
-      state.error = res.error || "Could not fetch day-to-day attendance.";
     }
     renderAll();
   }
@@ -1636,7 +1753,7 @@
       return b;
     };
     tabs.appendChild(mkTab("password", "SRN & Password"));
-    tabs.appendChild(mkTab("otp", "4-Digit OTP"));
+    tabs.appendChild(mkTab("otp", "OTP Login"));
     wrap.appendChild(tabs);
 
     if (state.authTab === "password") {
@@ -1651,6 +1768,7 @@
       iUser.autocomplete = "username";
       iUser.placeholder = "e.g. PES1UG24CS001";
       if (state.user?.loginId) iUser.value = state.user.loginId;
+      else if (state.savedUsername) iUser.value = state.savedUsername;
       fUser.appendChild(lUser);
       fUser.appendChild(iUser);
 
@@ -1670,20 +1788,13 @@
       submitBtn.type = "submit";
       submitBtn.disabled = state.loading;
 
-      const remWrap = el("label", "pesu-da-meta");
-      remWrap.style.display = "inline-flex";
-      remWrap.style.alignItems = "center";
-      remWrap.style.gap = "5px";
-      remWrap.style.cursor = "pointer";
-      const iRem = el("input");
-      iRem.type = "checkbox";
-      iRem.id = "pesu-da-remember";
-      iRem.checked = true;
-      remWrap.appendChild(iRem);
-      remWrap.appendChild(document.createTextNode("Keep synced automatically"));
-
       form.addEventListener("submit", async (e) => {
         e.preventDefault();
+        if (!iUser.value.trim() || !iPass.value) {
+          state.error = "Enter both SRN/Username and password.";
+          renderAll();
+          return;
+        }
         state.loading = true;
         state.error = "";
         renderAll();
@@ -1692,31 +1803,41 @@
           action: "PESU_ATT_LOGIN_PASSWORD",
           username: iUser.value,
           password: iPass.value,
-          remember: iRem.checked,
+          remember: true,
         });
         state.loading = false;
         if (!res.ok) {
           state.error = res.error || "Sign in failed.";
+          if (res.invalidCredentials) {
+            // Wrong/old password: say it plainly so the user knows to type the
+            // current one, and keep the form open.
+            state.credentialsInvalid = true;
+            state.credentialsSaved = false;
+          }
           renderAll();
           return;
         }
         state.connected = true;
         state.expired = false;
         state.user = res.user;
+        state.credentialsSaved = true;
+        state.credentialsInvalid = false;
+        state.loginError = "";
+        state.savedUsername = String(iUser.value || "").trim();
         state.authOpen = false;
+        state.autoPrompted = false;
         await syncAllReports(true);
       });
 
       form.appendChild(fUser);
       form.appendChild(fPass);
       form.appendChild(submitBtn);
-      form.appendChild(remWrap);
       wrap.appendChild(form);
       wrap.appendChild(
         el(
           "div",
           "pesu-da-note",
-          "Tip: Your mobile attendance session expires every 30 minutes on PESU's server - keeping 'Keep synced automatically' checked lets the extension renew it silently using locally encrypted browser storage."
+          "Your password is encrypted and kept only in this browser. The extension reuses it to sign in again whenever the 30-minute session expires - no login prompt."
         )
       );
     } else {
@@ -1728,7 +1849,12 @@
       iVal.id = "pesu-da-otp-val";
       iVal.type = "text";
       iVal.placeholder = "10-digit mobile or email";
-      if (state.user?.phone) iVal.value = state.user.phone;
+      iVal.autocomplete = "username";
+      if (state.otpValue) iVal.value = state.otpValue;
+      else if (state.user?.phone) iVal.value = state.user.phone;
+      iVal.addEventListener("input", () => {
+        state.otpValue = iVal.value;
+      });
       fVal.appendChild(lVal);
       fVal.appendChild(iVal);
 
@@ -1736,17 +1862,26 @@
       sendOtpBtn.type = "button";
       sendOtpBtn.disabled = state.loading;
       sendOtpBtn.addEventListener("click", async () => {
+        const value = iVal.value.trim();
+        state.otpValue = value;
+        if (!value) {
+          state.error = "Please enter your mobile number or email.";
+          renderAll();
+          return;
+        }
         state.loading = true;
         state.error = "";
         state.otpStatus = "";
         renderAll();
-        const res = await sendMsg({ action: "PESU_ATT_OTP_SEND", value: iVal.value });
+        const res = await sendMsg({ action: "PESU_ATT_OTP_SEND", value });
         state.loading = false;
         if (!res.ok) {
           state.error = res.error || "Failed to send OTP.";
         } else {
           state.otpSent = true;
-          state.otpStatus = res.message || "OTP sent. Enter the 4-digit code.";
+          state.otpCode = "";
+          state.otpLoginType = res.loginType || (/^\S+@\S+$/.test(value) ? "2" : "1");
+          state.otpStatus = res.message || "OTP sent. Enter the 4-character code.";
         }
         renderAll();
       });
@@ -1756,13 +1891,18 @@
 
       if (state.otpSent) {
         const fOtp = el("div", "pesu-da-field");
-        const lOtp = el("label", "", "4-Digit OTP");
+        const lOtp = el("label", "", "4-Character OTP");
         lOtp.htmlFor = "pesu-da-otp-code";
         const iOtp = el("input");
         iOtp.id = "pesu-da-otp-code";
         iOtp.type = "text";
-        iOtp.placeholder = "4-digit code";
-        iOtp.maxLength = 8;
+        iOtp.autocomplete = "one-time-code";
+        iOtp.placeholder = "4-character code";
+        iOtp.maxLength = 4;
+        if (state.otpCode) iOtp.value = state.otpCode;
+        iOtp.addEventListener("input", () => {
+          state.otpCode = iOtp.value;
+        });
         fOtp.appendChild(lOtp);
         fOtp.appendChild(iOtp);
 
@@ -1772,13 +1912,23 @@
 
         form.addEventListener("submit", async (e) => {
           e.preventDefault();
+          const value = iVal.value.trim();
+          const otp = iOtp.value.trim().toUpperCase();
+          state.otpValue = value;
+          state.otpCode = otp;
+          if (!value || !/^[A-Z0-9]{4}$/.test(otp)) {
+            state.error = "Enter your mobile/email and the 4-character OTP.";
+            renderAll();
+            return;
+          }
           state.loading = true;
           state.error = "";
           renderAll();
           const res = await sendMsg({
             action: "PESU_ATT_OTP_VERIFY",
-            value: iVal.value,
-            otp: iOtp.value,
+            value,
+            otp,
+            loginType: state.otpLoginType,
           });
           state.loading = false;
           if (!res.ok) {
@@ -1790,6 +1940,9 @@
           state.expired = false;
           state.otpSent = false;
           state.otpStatus = "";
+          state.otpValue = "";
+          state.otpCode = "";
+          state.otpLoginType = "";
           state.user = res.user;
           state.authOpen = false;
           await syncAllReports(true);
@@ -1952,22 +2105,27 @@
   }
 
   function renderAll() {
-    runWithoutObserver(() => {
-      ensureStyles();
-      const ctx = findAttendanceContext();
-      if (!ctx.container && !ctx.table) return;
+    try {
+      runWithoutObserver(() => {
+        ensureStyles();
+        const ctx = findAttendanceContext();
+        if (!ctx.container && !ctx.table) return;
 
-      const mountParent = ctx.container ? ctx.container.parentElement : ctx.table.parentElement;
-      const anchorNode = ctx.container || ctx.table;
-      if (!mountParent) return;
+        const mountParent = ctx.container ? ctx.container.parentElement : ctx.table.parentElement;
+        const anchorNode = ctx.container || ctx.table;
+        if (!mountParent) return;
 
-      if (ctx.table) {
-        enhanceTable(ctx.table);
-      }
-      renderCalendarBelowTable(mountParent, anchorNode);
-      lastRenderedTable = ctx.table || null;
-      lastRenderedRows = ctx.table ? ctx.table.rows.length : 0;
-    });
+        if (ctx.table) {
+          enhanceTable(ctx.table);
+        }
+        renderCalendarBelowTable(mountParent, anchorNode);
+        lastRenderedTable = ctx.table || null;
+        lastRenderedRows = ctx.table ? ctx.table.rows.length : 0;
+      });
+    } catch (err) {
+      // A non-attendance page must not get a broken helper or an error.
+      console.warn("PESU attendance helper skipped:", err);
+    }
   }
 
   async function initForCurrentSemester() {
@@ -1994,11 +2152,24 @@
       state.connected = !!res.connected;
       state.expired = !!res.expired;
       state.user = res.user;
+      state.credentialsSaved = !!res.credentialsSaved;
+      state.credentialsInvalid = !!res.credentialsInvalid;
+      state.loginError = res.loginError || "";
+      state.savedUsername = res.savedUsername || "";
       if (res.cached) {
         state.listData = res.cached.listData || null;
         state.reportsBySubjectId = res.cached.subjects || {};
         state.fetchedAt = res.cached.fetchedAt || 0;
       }
+    }
+
+    // Saved password failed (changed/reset) or none saved yet: open the form
+    // once and explain, instead of making the user hunt for a button.
+    if (!state.connected && !state.authOpen && !state.autoPrompted && (!state.credentialsSaved || state.credentialsInvalid)) {
+      state.autoPrompted = true;
+      state.authOpen = true;
+    } else if (state.connected) {
+      state.autoPrompted = false;
     }
     renderAll();
 
@@ -2024,7 +2195,9 @@
     if (!hadMount || ctx.batchClassId !== lastSeenBc) {
       hadMount = true;
       lastSeenBc = ctx.batchClassId;
-      initForCurrentSemester();
+      initForCurrentSemester().catch((err) => {
+        console.warn("PESU attendance helper skipped:", err);
+      });
       return;
     }
     const calMissing = !document.getElementById(CAL_WRAP_ID);

@@ -217,10 +217,21 @@
         "#b42318"
       );
     } else {
+      // At or above 75%, but no hour can be skipped yet (e.g. 30/40 or 10/13).
+      // The student is safe now, but one missed hour drops them below 75%.
+      // Show how many hours in a row are needed to earn room to skip 1 hour.
+      const skipSpare = row.attended / TARGET - row.total;
+      const roomHours = Math.max(1, Math.ceil((1 - skipSpare) * (TARGET / (1 - TARGET)) - 1e-9));
+      const label = roomHours === 1 ? "hr" : "hrs";
+      const daysHint = formatDaysHint(roomHours, hoursPerDay, true);
+      const exact = Math.abs(plan.percent - 75) < 0.05;
+      const atNote = exact
+        ? ` You are at 75% exactly: miss 1 hr and you drop below 75%.`
+        : ` You have no skip room yet.`;
       setCell(
         cell,
-        "No room",
-        `${counts}.${paceNote} Exactly at 75% - any absence drops you below 75%.${impactNote}`,
+        `Attend ${roomHours} ${label} → skip 1 hr`,
+        `${counts}.${paceNote}${atNote} Attend the next ${roomHours} ${label}${daysHint} in a row to earn room to skip 1 hr and stay >= 75%.${impactNote}`,
         "#b05a00"
       );
     }

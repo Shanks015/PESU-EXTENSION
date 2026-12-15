@@ -887,9 +887,22 @@ async function createOcrWorker(run) {
     corePath: chrome.runtime.getURL("tesseract-core.js"),
     langPath: chrome.runtime.getURL(""),
     workerBlobURL: false,
-    gzip: true,
+    gzip: false,
     logger: (message) => reportEngine(run, message),
   });
+}
+
+// The engine can fail to start when the browser still holds old extension
+// files (a page opened before the extension was reloaded). One quick retry
+// covers that, and the caller reports the failure if it happens again.
+async function startOcrWorker(run) {
+  try {
+    return await withTimeout(createOcrWorker(run), OCR_START_TIMEOUT);
+  } catch (err) {
+    if (err && err.timedOut) throw err;
+    await sleep(800);
+    return withTimeout(createOcrWorker(run), OCR_START_TIMEOUT);
+  }
 }
 
 async function runOcrPass(run, startFraction) {
@@ -906,11 +919,12 @@ async function runOcrPass(run, startFraction) {
   let worker = null;
 
   try {
-    worker = await withTimeout(createOcrWorker(run), OCR_START_TIMEOUT);
+    worker = await startOcrWorker(run);
   } catch (err) {
-    console.error(err);
+    console.error("OCR engine did not start", err);
     setBusy(false);
     state.ocrUnavailable = true;
+    narrate("The OCR engine did not load. Reload this page, then try OCR again.");
     return false;
   }
 
@@ -974,7 +988,7 @@ async function runOcrPass(run, startFraction) {
         }
         worker = null;
         try {
-          worker = await withTimeout(createOcrWorker(run), OCR_START_TIMEOUT);
+          worker = await startOcrWorker(run);
         } catch (createErr) {
           console.error(createErr);
         }
@@ -1011,7 +1025,7 @@ function finish() {
     setStatus(
       state.textReady > 0
         ? "OCR didn't start. Using the PDF's own text."
-        : "No selectable text on this file."
+        : "The OCR engine did not load. Reload this page, then try OCR again."
     );
   } else if (state.ocrFailures > 0) {
     const label = state.ocrFailures === 1 ? "1 slide" : `${state.ocrFailures} slides`;

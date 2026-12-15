@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Contact - PESU Extension</title>
+  <meta name="description" content="Send a bug report, a feature idea or a question about the PESU Extension." />
+  <link rel="icon" type="image/png" href="./logo.png" />
+  <style>
+    :root {
+      --bg: #0b0d12;
+      --surface: #141821;
+      --surface-2: #1a202c;
+      --border: #252c3b;
+      --border-hi: #364055;
+      --ink: #f8fafc;
+      --muted: #94a3b8;
+      --dim: #64748b;
+      --accent: #34d399;
+      --accent-dark: #164e3b;
+      --red: #f87171;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--ink);
+      font-family: var(--sans);
+      -webkit-font-smoothing: antialiased;
+      line-height: 1.6;
+    }
+    a { color: var(--accent); }
+    .wrap { max-width: 720px; margin: 0 auto; padding: 0 22px; }
+
+    .nav {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      backdrop-filter: blur(14px);
+      background: rgba(11, 13, 18, 0.72);
+      border-bottom: 1px solid rgba(37, 44, 59, 0.7);
+    }
+    .nav-inner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      height: 60px;
+      max-width: 1080px;
+      margin: 0 auto;
+      padding: 0 22px;
+    }
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 700;
+      font-size: 14.5px;
+      color: var(--ink);
+      text-decoration: none;
+    }
+    .brand-logo { width: 28px; height: 28px; border-radius: 50%; display: block; }
+    .nav-right { display: flex; align-items: center; gap: 18px; font-size: 13.5px; }
+    .nav-right a { color: var(--muted); text-decoration: none; }
+    .nav-right a:hover { color: var(--ink); }
+
+    main { padding: 56px 0 90px; }
+    h1 { font-size: 30px; letter-spacing: -0.02em; margin: 0 0 10px; }
+    .lead { color: var(--muted); margin: 0 0 30px; font-size: 15px; }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 24px;
+    }
+    .field { margin-bottom: 16px; }
+    label { display: block; font-size: 13px; font-weight: 600; margin-bottom: 6px; color: var(--ink); }
+    input, select, textarea {
+      width: 100%;
+      background: var(--surface-2);
+      border: 1px solid var(--border-hi);
+      border-radius: 10px;
+      padding: 11px 12px;
+      color: var(--ink);
+      font: inherit;
+      font-size: 14px;
+    }
+    textarea { min-height: 140px; resize: vertical; }
+    input:focus, select:focus, textarea:focus {
+      outline: 2px solid rgba(52, 211, 153, 0.55);
+      outline-offset: 1px;
+      border-color: var(--accent);
+    }
+    .row { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+    @media (max-width: 560px) { .row { grid-template-columns: 1fr; } }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      font: inherit;
+      font-size: 14px;
+      font-weight: 600;
+      padding: 12px 20px;
+      border-radius: 10px;
+      border: 1px solid var(--accent);
+      background: var(--accent-dark);
+      color: #ecfdf5;
+      cursor: pointer;
+      text-decoration: none;
+    }
+    .btn:hover { background: #1e664d; }
+    .btn:disabled { opacity: 0.6; cursor: default; }
+
+    .honey { position: absolute; left: -9999px; }
+    .status { margin-top: 14px; font-size: 14px; min-height: 22px; }
+    .status.ok { color: var(--accent); }
+    .status.err { color: var(--red); }
+
+    .direct { margin-top: 22px; font-size: 14px; color: var(--muted); }
+    .note { margin-top: 8px; font-size: 12.5px; color: var(--dim); }
+
+    footer {
+      border-top: 1px solid rgba(37, 44, 59, 0.6);
+      margin-top: 40px;
+      padding-top: 20px;
+      font-size: 13px;
+      color: var(--dim);
+      display: flex;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    footer a { color: var(--muted); text-decoration: none; }
+  </style>
+</head>
+<body>
+  <header class="nav">
+    <div class="nav-inner">
+      <a class="brand" href="./index.html"><img class="brand-logo" src="./logo.png" alt="PESU-BUDDY logo" />PESU Extension</a>
+      <div class="nav-right">
+        <a href="./index.html">Home</a>
+        <a href="./privacy.html">Privacy</a>
+        <a href="https://github.com/Shanks015/PESU-EXTENSION" target="_blank" rel="noopener">GitHub</a>
+      </div>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <h1>Contact</h1>
+    <p class="lead">Found a bug, got an idea, or need help with the install? Send a message and it comes straight to my inbox.</p>
+
+    <div class="card">
+      <form id="contact-form" novalidate>
+        <div class="row">
+          <div class="field">
+            <label for="name">Your name</label>
+            <input id="name" name="name" type="text" autocomplete="name" required placeholder="Your name" />
+          </div>
+          <div class="field">
+            <label for="email">Your email</label>
+            <input id="email" name="email" type="email" autocomplete="email" required placeholder="you@example.com" />
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="topic">Topic</label>
+          <select id="topic" name="topic">
+            <option>Bug report</option>
+            <option>Feature idea</option>
+            <option>Install help</option>
+            <option>Something else</option>
+          </select>
+        </div>
+
+        <div class="field">
+          <label for="message">Message</label>
+          <textarea id="message" name="message" required placeholder="Say what happened, what you expected, and your PESU page if it helps."></textarea>
+        </div>
+
+        <!-- Honeypot: people do not see this field. Bots fill it. -->
+        <input class="honey" type="text" name="botcheck" tabindex="-1" autocomplete="off" aria-hidden="true" />
+
+        <button class="btn" type="submit" id="send">Send message</button>
+        <div class="status" id="status" role="status" aria-live="polite"></div>
+      </form>
+
+      <p class="note">Use this form to contact us. The form is handled by FormSubmit, a free form-to-email service. Nothing is stored on this site.</p>
+    </div>
+
+    <footer>
+      <span>PESU Extension</span>
+      <span><a href="./index.html">Home</a> · <a href="./privacy.html">Privacy</a></span>
+    </footer>
+  </main>
+
+  <script>
+    (function () {
+      var form = document.getElementById("contact-form");
+      var status = document.getElementById("status");
+      var button = document.getElementById("send");
+      var EMAIL = "{{CONTACT_EMAIL}}";
+      var ENDPOINT = "https://formsubmit.co/ajax/" + EMAIL;
+
+      function setStatus(text, kind) {
+        status.textContent = text;
+        status.className = "status" + (kind ? " " + kind : "");
+      }
+
+      form.addEventListener("submit", async function (event) {
+        event.preventDefault();
+
+        if (!form.reportValidity()) return;
+
+        // Simple checks, because the browser's checks can be bypassed.
+        var email = form.email.value.trim();
+        var message = form.message.value.trim();
+        if (!/^\S+@\S+\.\S+$/.test(email)) {
+          setStatus("Please enter a valid email address.", "err");
+          return;
+        }
+        if (message.length < 10) {
+          setStatus("Please write a few more words in the message.", "err");
+          return;
+        }
+        button.disabled = true;
+        setStatus("Sending...", "");
+
+        // Give up after 15 seconds, so the page never sits on "Sending...".
+        var stop = new AbortController();
+        var timer = setTimeout(function () { stop.abort(); }, 15000);
+
+        try {
+          var res = await fetch(ENDPOINT, {
+            method: "POST",
+            headers: { "Content-Type": "application/json", Accept: "application/json" },
+            signal: stop.signal,
+            body: JSON.stringify({
+              name: form.name.value.trim(),
+              email: email,
+              topic: form.topic.value,
+              message: message,
+              _subject: "PESU Extension - " + form.topic.value,
+              _template: "table",
+              _captcha: "false",
+              botcheck: form.botcheck.value,
+            }),
+          });
+          var data = await res.json().catch(function () { return {}; });
+          if (res.ok && (data.success === true || data.success === "true")) {
+            form.reset();
+            setStatus("Thank you. Your message is on its way.", "ok");
+          } else {
+            setStatus("Your message could not be sent. Please try again in a moment.", "err");
+          }
+        } catch (err) {
+          setStatus("Your message could not be sent. Please try again in a moment.", "err");
+        } finally {
+          clearTimeout(timer);
+          button.disabled = false;
+        }
+      });
+    })();
+  </script>
+</body>
+</html>
