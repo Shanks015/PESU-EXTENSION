@@ -313,71 +313,51 @@
     style.textContent = `
       .pesu-da-meta {
         font-size: 12px;
-        color: #64748b;
-      }
-      html.pesu-dark-mode .pesu-da-meta {
         color: #9a9c9e;
       }
       .pesu-da-btn {
-        padding: 4px 10px;
-        border-radius: 4px;
-        border: 1px solid #cbd5e1;
-        background: #ffffff;
-        color: #0f172a;
+        appearance: none;
+        padding: 5px 10px;
+        border-radius: 6px;
+        border: 1px solid #34363b;
+        background: #2a2c31;
+        color: #e7e6e1;
+        font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, Arial, sans-serif;
         font-size: 12px;
         font-weight: 500;
         cursor: pointer;
-        line-height: 1.4;
+        line-height: 1.35;
+        transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
       }
-      .pesu-da-btn:hover { background: #f1f5f9; }
+      .pesu-da-btn:hover { background: #33353b; border-color: #484b52; color: #fff; }
       .pesu-da-btn-primary {
-        background: #1d4ed8;
-        border-color: #1d4ed8;
-        color: #ffffff;
+        background: transparent;
+        border-color: #6b5733;
+        color: #d3a963;
       }
-      .pesu-da-btn-primary:hover { background: #1e40af; }
+      .pesu-da-btn-primary:hover { background: rgba(211, 169, 99, 0.14); border-color: #d3a963; color: #f0d3a2; }
       .pesu-da-btn-active {
-        background: #0f172a;
-        border-color: #0f172a;
-        color: #ffffff;
-      }
-      html.pesu-dark-mode .pesu-da-btn {
-        background: #2b2d32;
-        border-color: #3f4249;
-        color: #e7e6e1;
-      }
-      html.pesu-dark-mode .pesu-da-btn:hover { background: #363940; }
-      html.pesu-dark-mode .pesu-da-btn-primary {
         background: #d3a963;
         border-color: #d3a963;
-        color: #191a1c;
+        color: #1b1a17;
+        font-weight: 600;
       }
-      html.pesu-dark-mode .pesu-da-btn-primary:hover { background: #e0b872; }
-      html.pesu-dark-mode .pesu-da-btn-active {
-        background: #e7e6e1;
-        border-color: #e7e6e1;
-        color: #191a1c;
-      }
+      .pesu-da-btn-active:hover { background: #e0b872; border-color: #e0b872; color: #1b1a17; }
       .pesu-da-error {
         margin-top: 8px;
-        padding: 6px 10px;
-        border-radius: 4px;
-        background: #fef2f2;
-        border: 1px solid #fecaca;
-        color: #b91c1c;
+        padding: 8px 10px;
+        border-radius: 0 6px 6px 0;
+        background: rgba(207, 122, 107, 0.1);
+        border: 1px solid rgba(207, 122, 107, 0.25);
+        border-left: 2px solid #cf7a6b;
+        color: #e5a79c;
         font-size: 12px;
-      }
-      html.pesu-dark-mode .pesu-da-error {
-        background: #3a1f22;
-        border-color: #7f1d1d;
-        color: #fca5a5;
       }
       .pesu-da-auth {
         margin-top: 10px;
         padding-top: 10px;
-        border-top: 1px solid #e2e8f0;
+        border-top: 1px solid #34363b;
       }
-      html.pesu-dark-mode .pesu-da-auth { border-top-color: #34363b; }
       .pesu-da-tabs {
         display: flex;
         gap: 6px;
@@ -395,36 +375,38 @@
         gap: 3px;
       }
       .pesu-da-field label {
-        font-size: 11px;
-        font-weight: 500;
-        color: #475569;
+        font-size: 10.5px;
+        font-weight: 600;
+        letter-spacing: 0.04em;
+        text-transform: uppercase;
+        color: #9a9c9e;
         margin: 0;
       }
-      html.pesu-dark-mode .pesu-da-field label { color: #a9a8a2; }
       .pesu-da-field input {
-        padding: 5px 8px;
-        border: 1px solid #cbd5e1;
-        border-radius: 4px;
-        background: #ffffff;
-        color: #0f172a;
+        padding: 6px 9px;
+        border: 1px solid #34363b;
+        border-radius: 6px;
+        background: #191a1c;
+        color: #e7e6e1;
         font-size: 12.5px;
         min-width: 170px;
+        outline: none;
       }
-      html.pesu-dark-mode .pesu-da-field input {
-        background: #191a1c;
-        border-color: #3f4249;
-        color: #e7e6e1;
+      .pesu-da-field input:focus {
+        border-color: #d3a963;
+        box-shadow: 0 0 0 2px rgba(211, 169, 99, 0.18);
       }
       .pesu-da-note {
         margin-top: 6px;
         font-size: 11.5px;
-        color: #64748b;
+        color: #9a9c9e;
       }
-      html.pesu-dark-mode .pesu-da-note { color: #9a9c9e; }
       .pesu-da-title {
-        font-weight: 600;
-        font-size: 13px;
-        color: inherit;
+        font-family: Georgia, "Iowan Old Style", "Palatino Linotype", serif;
+        font-weight: 400;
+        font-size: 14.5px;
+        letter-spacing: 0.01em;
+        color: #e7e6e1;
       }
       .pesu-da-top {
         display: flex;
@@ -440,13 +422,10 @@
         gap: 8px;
       }
       .pesu-da-drawer {
-        padding: 10px 14px;
-        background: #f8fafc;
-        border-top: 1px solid #e2e8f0;
-      }
-      html.pesu-dark-mode .pesu-da-drawer {
-        background: #1d1e22;
-        border-top-color: #34363b;
+        padding: 12px 14px;
+        background: #191a1c;
+        border-top: 1px solid #34363b;
+        color: #e7e6e1;
       }
       .pesu-da-drawer-head {
         display: flex;
@@ -465,13 +444,13 @@
       .pesu-da-chip {
         padding: 2px 8px;
         border-radius: 999px;
-        font-size: 11.5px;
+        font-family: "Cascadia Mono", Consolas, ui-monospace, monospace;
+        font-size: 11px;
         font-weight: 600;
+        font-variant-numeric: tabular-nums;
       }
-      .pesu-da-chip-p { background: #dcfce7; color: #166534; }
-      .pesu-da-chip-a { background: #fee2e2; color: #991b1b; }
-      html.pesu-dark-mode .pesu-da-chip-p { background: #143622; color: #86efac; }
-      html.pesu-dark-mode .pesu-da-chip-a { background: #3f1519; color: #fca5a5; }
+      .pesu-da-chip-p { background: rgba(127, 168, 134, 0.14); border: 1px solid rgba(127, 168, 134, 0.35); color: #9ec4a4; }
+      .pesu-da-chip-a { background: rgba(207, 122, 107, 0.14); border: 1px solid rgba(207, 122, 107, 0.35); color: #e5a79c; }
       .pesu-da-days {
         display: flex;
         flex-direction: column;
@@ -484,22 +463,17 @@
         flex-wrap: wrap;
         align-items: center;
         gap: 8px 12px;
-        padding: 6px 10px;
-        border: 1px solid #e2e8f0;
-        border-radius: 5px;
-        background: #ffffff;
-      }
-      html.pesu-dark-mode .pesu-da-day-row {
-        background: #24262b;
-        border-color: #34363b;
+        padding: 7px 10px;
+        border: 1px solid #34363b;
+        border-radius: 6px;
+        background: #212226;
       }
       .pesu-da-day-date {
         min-width: 132px;
         font-size: 12px;
         font-weight: 600;
-        color: #334155;
+        color: #e7e6e1;
       }
-      html.pesu-dark-mode .pesu-da-day-date { color: #e7e6e1; }
       .pesu-da-slots {
         display: flex;
         flex-wrap: wrap;
@@ -513,82 +487,56 @@
         padding: 3px 8px;
         border-radius: 4px;
         font-size: 11.5px;
-        border: 1px solid #e2e8f0;
-        background: #f8fafc;
-        color: #1e293b;
-      }
-      .pesu-da-slot-present {
-        border-color: #bbf7d0;
-        background: #f0fdf4;
-        color: #166534;
-      }
-      .pesu-da-slot-absent {
-        border-color: #fecaca;
-        background: #fef2f2;
-        color: #991b1b;
-        font-weight: 600;
-      }
-      html.pesu-dark-mode .pesu-da-slot {
-        background: #1b1c20;
-        border-color: #34363b;
+        border: 1px solid #34363b;
+        background: #191a1c;
         color: #e7e6e1;
       }
-      html.pesu-dark-mode .pesu-da-slot-present {
-        border-color: #166534;
-        background: #11291b;
-        color: #86efac;
+      .pesu-da-slot-present {
+        border-color: rgba(127, 168, 134, 0.4);
+        background: rgba(127, 168, 134, 0.12);
+        color: #9ec4a4;
       }
-      html.pesu-dark-mode .pesu-da-slot-absent {
-        border-color: #991b1b;
-        background: #331317;
-        color: #fca5a5;
+      .pesu-da-slot-absent {
+        border-color: rgba(207, 122, 107, 0.45);
+        background: rgba(207, 122, 107, 0.14);
+        color: #e5a79c;
+        font-weight: 600;
       }
       .pesu-da-badge-expired {
         padding: 2px 7px;
         border-radius: 999px;
         font-size: 11px;
         font-weight: 600;
-        background: #fef3c7;
-        color: #92400e;
-      }
-      html.pesu-dark-mode .pesu-da-badge-expired {
-        background: #422e12;
-        color: #fcd34d;
+        background: rgba(211, 169, 99, 0.14);
+        border: 1px solid #6b5733;
+        color: #d3a963;
       }
 
       /* ─── Below-table Calendar + Day View ─── */
       #${CAL_WRAP_ID} {
         margin-top: 16px;
         padding: 14px;
-        border: 1px solid #d9e1ea;
-        border-radius: 8px;
-        background: #f8fafc;
-        color: #1e293b;
-      }
-      html.pesu-dark-mode #${CAL_WRAP_ID} {
+        border: 1px solid #34363b;
+        border-radius: 10px;
         background: #212226;
-        border-color: #34363b;
         color: #e7e6e1;
+        box-shadow: 0 18px 40px -24px rgba(0, 0, 0, 0.85);
+        font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, Arial, sans-serif;
       }
       .pesu-cal-layout {
         display: grid;
         grid-template-columns: minmax(290px, 1.15fr) minmax(280px, 1fr);
-        gap: 16px;
+        gap: 14px;
         align-items: start;
       }
       @media (max-width: 820px) {
         .pesu-cal-layout { grid-template-columns: 1fr; }
       }
       .pesu-cal-box, .pesu-cal-daybox {
-        background: #ffffff;
-        border: 1px solid #e2e8f0;
-        border-radius: 6px;
-        padding: 12px;
-      }
-      html.pesu-dark-mode .pesu-cal-box,
-      html.pesu-dark-mode .pesu-cal-daybox {
         background: #191a1c;
-        border-color: #34363b;
+        border: 1px solid #34363b;
+        border-radius: 8px;
+        padding: 12px;
       }
       .pesu-cal-head {
         display: flex;
@@ -604,10 +552,13 @@
         gap: 6px;
       }
       .pesu-cal-month {
-        font-size: 14px;
-        font-weight: 600;
-        min-width: 120px;
+        font-family: Georgia, "Iowan Old Style", "Palatino Linotype", serif;
+        font-size: 14.5px;
+        font-weight: 400;
+        letter-spacing: 0.01em;
+        min-width: 124px;
         text-align: center;
+        color: #e7e6e1;
       }
       .pesu-cal-weekdays, .pesu-cal-grid {
         display: grid;
@@ -616,114 +567,94 @@
       }
       .pesu-cal-wday {
         text-align: center;
-        font-size: 11px;
+        font-family: "Cascadia Mono", Consolas, ui-monospace, monospace;
+        font-size: 10px;
         font-weight: 600;
-        color: #64748b;
+        letter-spacing: 0.04em;
+        text-transform: uppercase;
+        color: #6f7174;
         padding: 4px 0;
       }
-      html.pesu-dark-mode .pesu-cal-wday { color: #9a9c9e; }
       .pesu-cal-cell {
         position: relative;
         min-height: 52px;
-        padding: 5px 4px;
-        border: 1px solid #e2e8f0;
-        border-radius: 5px;
-        background: #ffffff;
-        color: #0f172a;
+        padding: 5px 5px;
+        border: 1px solid #34363b;
+        border-radius: 6px;
+        background: #212226;
+        color: #e7e6e1;
         display: flex;
         flex-direction: column;
         align-items: flex-start;
         justify-content: space-between;
         cursor: pointer;
         text-align: left;
+        transition: background 0.12s ease, border-color 0.12s ease;
       }
-      .pesu-cal-cell:hover { background: #f1f5f9; }
+      .pesu-cal-cell:hover { background: #2a2c31; border-color: #484b52; }
       .pesu-cal-cell-empty {
         border: 1px solid transparent;
         background: transparent;
         cursor: default;
         min-height: 52px;
       }
-      .pesu-cal-cell-muted { opacity: 0.6; }
+      .pesu-cal-cell-muted { opacity: 0.55; }
       .pesu-cal-cell-present {
-        background: #f0fdf4;
-        border-color: #bbf7d0;
+        background: rgba(127, 168, 134, 0.12);
+        border-color: rgba(127, 168, 134, 0.36);
       }
       .pesu-cal-cell-absent {
-        background: #fef2f2;
-        border-color: #fecaca;
+        background: rgba(207, 122, 107, 0.12);
+        border-color: rgba(207, 122, 107, 0.4);
       }
       .pesu-cal-cell-mixed {
-        background: #fffbeb;
-        border-color: #fde68a;
+        background: rgba(211, 169, 99, 0.12);
+        border-color: rgba(211, 169, 99, 0.4);
       }
       .pesu-cal-cell-selected {
-        outline: 2px solid #1d4ed8;
+        outline: 2px solid #d3a963;
         outline-offset: -1px;
       }
-      .pesu-cal-cell-today { border-color: #1d4ed8; }
+      .pesu-cal-cell-today { border-color: #d3a963; }
       .pesu-cal-today-tag {
+        font-family: "Cascadia Mono", Consolas, ui-monospace, monospace;
         font-size: 9px;
-        font-weight: 700;
+        font-weight: 600;
         line-height: 1.1;
-        color: #1d4ed8;
+        color: #d3a963;
         white-space: nowrap;
       }
-      html.pesu-dark-mode .pesu-cal-cell-today { border-color: #d3a963; }
-      html.pesu-dark-mode .pesu-cal-today-tag { color: #d3a963; }
-      html.pesu-dark-mode .pesu-cal-cell {
-        background: #212226;
-        border-color: #34363b;
-        color: #e7e6e1;
-      }
-      html.pesu-dark-mode .pesu-cal-cell:hover { background: #2b2d32; }
-      html.pesu-dark-mode .pesu-cal-cell-present {
-        background: #12291c;
-        border-color: #166534;
-      }
-      html.pesu-dark-mode .pesu-cal-cell-absent {
-        background: #331317;
-        border-color: #991b1b;
-      }
-      html.pesu-dark-mode .pesu-cal-cell-mixed {
-        background: #33270d;
-        border-color: #92400e;
-      }
-      html.pesu-dark-mode .pesu-cal-cell-selected {
-        outline: 2px solid #d3a963;
-      }
       .pesu-cal-dnum {
-        font-size: 12px;
+        font-family: "Cascadia Mono", Consolas, ui-monospace, monospace;
+        font-size: 11.5px;
         font-weight: 600;
         line-height: 1;
+        font-variant-numeric: tabular-nums;
       }
       .pesu-cal-dots {
-        font-size: 10px;
+        font-family: "Cascadia Mono", Consolas, ui-monospace, monospace;
+        font-size: 9.5px;
         font-weight: 600;
         line-height: 1.2;
         white-space: nowrap;
       }
-      .pesu-cal-dots-p { color: #166534; }
-      .pesu-cal-dots-a { color: #991b1b; }
-      .pesu-cal-dots-m { color: #92400e; }
-      html.pesu-dark-mode .pesu-cal-dots-p { color: #86efac; }
-      html.pesu-dark-mode .pesu-cal-dots-a { color: #fca5a5; }
-      html.pesu-dark-mode .pesu-cal-dots-m { color: #fcd34d; }
+      .pesu-cal-dots-p { color: #9ec4a4; }
+      .pesu-cal-dots-a { color: #e5a79c; }
+      .pesu-cal-dots-m { color: #d3a963; }
       .pesu-cal-legend {
         display: flex;
         flex-wrap: wrap;
-        gap: 10px;
-        margin-top: 8px;
+        gap: 12px;
+        margin-top: 9px;
         font-size: 11px;
-        color: #64748b;
+        color: #9a9c9e;
       }
-      html.pesu-dark-mode .pesu-cal-legend { color: #9a9c9e; }
       .pesu-cal-dot-swatch {
         display: inline-block;
         width: 9px;
         height: 9px;
         border-radius: 2px;
-        margin-right: 4px;
+        margin-right: 5px;
         vertical-align: middle;
       }
       .pesu-day-list {
@@ -739,13 +670,9 @@
         justify-content: space-between;
         gap: 10px;
         padding: 8px 10px;
-        border-radius: 5px;
-        border: 1px solid #e2e8f0;
-        background: #f8fafc;
-      }
-      html.pesu-dark-mode .pesu-day-item {
+        border-radius: 6px;
+        border: 1px solid #34363b;
         background: #212226;
-        border-color: #34363b;
       }
       .pesu-day-item-main {
         display: flex;
@@ -754,33 +681,29 @@
         min-width: 0;
       }
       .pesu-day-time {
-        font-size: 11.5px;
+        font-family: "Cascadia Mono", Consolas, ui-monospace, monospace;
+        font-size: 10.5px;
         font-weight: 600;
-        color: #475569;
+        color: #9a9c9e;
       }
-      html.pesu-dark-mode .pesu-day-time { color: #9a9c9e; }
       .pesu-day-subj {
         font-size: 13px;
         font-weight: 600;
-        color: #0f172a;
+        color: #e7e6e1;
       }
-      html.pesu-dark-mode .pesu-day-subj { color: #e7e6e1; }
       .pesu-day-desc {
         font-size: 11.5px;
-        color: #64748b;
+        color: #9a9c9e;
       }
-      html.pesu-dark-mode .pesu-day-desc { color: #9a9c9e; }
       .pesu-day-status {
         flex: 0 0 auto;
         padding: 3px 9px;
         border-radius: 999px;
-        font-size: 11.5px;
+        font-size: 11px;
         font-weight: 600;
       }
-      .pesu-day-status-p { background: #dcfce7; color: #166534; }
-      .pesu-day-status-a { background: #fee2e2; color: #991b1b; }
-      html.pesu-dark-mode .pesu-day-status-p { background: #143622; color: #86efac; }
-      html.pesu-dark-mode .pesu-day-status-a { background: #3f1519; color: #fca5a5; }
+      .pesu-day-status-p { background: rgba(127, 168, 134, 0.14); border: 1px solid rgba(127, 168, 134, 0.35); color: #9ec4a4; }
+      .pesu-day-status-a { background: rgba(207, 122, 107, 0.14); border: 1px solid rgba(207, 122, 107, 0.35); color: #e5a79c; }
 
       /* --- Insights & Skip Calculator --- */
       .pesu-ins-wrap {
@@ -795,47 +718,38 @@
         gap: 8px;
       }
       .pesu-ins-card {
-        background: #ffffff;
-        border: 1px solid #e2e8f0;
-        border-radius: 6px;
-        padding: 9px 11px;
+        background: #191a1c;
+        border: 1px solid #34363b;
+        border-radius: 8px;
+        padding: 10px 12px;
         display: flex;
         flex-direction: column;
         gap: 3px;
       }
-      html.pesu-dark-mode .pesu-ins-card {
-        background: #191a1c;
-        border-color: #34363b;
-      }
       .pesu-ins-label {
-        font-size: 11px;
+        font-size: 10px;
         font-weight: 600;
         text-transform: uppercase;
-        letter-spacing: 0.03em;
-        color: #64748b;
+        letter-spacing: 0.08em;
+        color: #d3a963;
       }
-      html.pesu-dark-mode .pesu-ins-label { color: #9a9c9e; }
       .pesu-ins-val {
-        font-size: 15px;
-        font-weight: 700;
-        color: #0f172a;
+        font-family: Georgia, "Iowan Old Style", "Palatino Linotype", serif;
+        font-size: 16px;
+        font-weight: 400;
+        color: #e7e6e1;
+        font-variant-numeric: tabular-nums;
       }
-      html.pesu-dark-mode .pesu-ins-val { color: #e7e6e1; }
       .pesu-ins-sub {
         font-size: 11.5px;
-        color: #475569;
-        line-height: 1.35;
+        color: #9a9c9e;
+        line-height: 1.4;
       }
-      html.pesu-dark-mode .pesu-ins-sub { color: #a9a8a2; }
       .pesu-sim-box {
-        background: #ffffff;
-        border: 1px solid #e2e8f0;
-        border-radius: 6px;
-        padding: 10px 12px;
-      }
-      html.pesu-dark-mode .pesu-sim-box {
         background: #191a1c;
-        border-color: #34363b;
+        border: 1px solid #34363b;
+        border-radius: 8px;
+        padding: 10px 12px;
       }
       .pesu-sim-pills {
         display: flex;
@@ -849,36 +763,23 @@
         gap: 5px;
         padding: 4px 8px;
         border-radius: 4px;
-        font-size: 11.5px;
-        border: 1px solid #e2e8f0;
-        background: #f8fafc;
-        color: #1e293b;
-      }
-      .pesu-sim-pill-warn {
-        border-color: #fde68a;
-        background: #fffbeb;
-        color: #92400e;
-      }
-      .pesu-sim-pill-danger {
-        border-color: #fecaca;
-        background: #fef2f2;
-        color: #991b1b;
-        font-weight: 600;
-      }
-      html.pesu-dark-mode .pesu-sim-pill {
+        font-family: "Cascadia Mono", Consolas, ui-monospace, monospace;
+        font-size: 11px;
+        font-variant-numeric: tabular-nums;
+        border: 1px solid #34363b;
         background: #212226;
-        border-color: #34363b;
         color: #e7e6e1;
       }
-      html.pesu-dark-mode .pesu-sim-pill-warn {
-        border-color: #92400e;
-        background: #33270d;
-        color: #fcd34d;
+      .pesu-sim-pill-warn {
+        border-color: #6b5733;
+        background: rgba(211, 169, 99, 0.12);
+        color: #d3a963;
       }
-      html.pesu-dark-mode .pesu-sim-pill-danger {
-        border-color: #991b1b;
-        background: #331317;
-        color: #fca5a5;
+      .pesu-sim-pill-danger {
+        border-color: rgba(207, 122, 107, 0.45);
+        background: rgba(207, 122, 107, 0.14);
+        color: #e5a79c;
+        font-weight: 600;
       }
     `;
     (document.head || document.documentElement).appendChild(style);
@@ -1501,9 +1402,9 @@
       item.appendChild(document.createTextNode(label));
       legend.appendChild(item);
     };
-    addLegend("#dcfce7", "#22c55e", "All Present");
-    addLegend("#fef3c7", "#eab308", "Mixed");
-    addLegend("#fee2e2", "#ef4444", "Absent");
+    addLegend("rgba(127, 168, 134, 0.25)", "rgba(127, 168, 134, 0.55)", "All Present");
+    addLegend("rgba(211, 169, 99, 0.25)", "rgba(211, 169, 99, 0.55)", "Mixed");
+    addLegend("rgba(207, 122, 107, 0.25)", "rgba(207, 122, 107, 0.55)", "Absent");
     calBox.appendChild(legend);
 
     // Right: Selected Day breakdown (across all subjects, sorted by slot time)

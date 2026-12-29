@@ -321,15 +321,12 @@
         gap: 10px;
         margin: 0 0 12px;
         padding: 10px 12px;
-        background: #f8fafc;
-        border: 1px solid #e2e8f0;
-        border-radius: 6px;
-        font-size: 12.5px;
-      }
-      html.pesu-dark-mode #${BAR_ID} {
         background: #212226;
-        border-color: #34363b;
+        border: 1px solid #34363b;
+        border-radius: 8px;
         color: #e7e6e1;
+        font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, Arial, sans-serif;
+        font-size: 12.5px;
       }
       .pesu-as-chips {
         display: flex;
@@ -339,111 +336,87 @@
       }
       .pesu-as-chip {
         appearance: none;
-        border: 1px solid #cbd5e1;
-        background: #ffffff;
-        color: #334155;
+        border: 1px solid #34363b;
+        background: #191a1c;
+        color: #d6d4cd;
         padding: 4px 10px;
-        border-radius: 999px;
+        border-radius: 6px;
         font-size: 12px;
         font-weight: 600;
         cursor: pointer;
         line-height: 1.3;
+        transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
       }
-      .pesu-as-chip:hover { border-color: #94a3b8; }
+      .pesu-as-chip:hover { border-color: #6b5733; background: #2a2c31; color: #f0d3a2; }
       .pesu-as-chip-active {
-        background: #0f4c81;
-        border-color: #0f4c81;
-        color: #ffffff;
+        background: #d3a963;
+        border-color: #d3a963;
+        color: #1b1a17;
       }
-      .pesu-as-chip-draft { border-color: #f59e0b; color: #92400e; background: #fffbeb; }
-      .pesu-as-chip-draft.pesu-as-chip-active { background: #d97706; border-color: #d97706; color: #ffffff; }
-      .pesu-as-chip-todo { border-color: #fca5a5; color: #991b1b; background: #fef2f2; }
-      .pesu-as-chip-todo.pesu-as-chip-active { background: #dc2626; border-color: #dc2626; color: #ffffff; }
-      html.pesu-dark-mode .pesu-as-chip {
-        background: #191a1c;
-        border-color: #34363b;
-        color: #d1d5db;
-      }
-      html.pesu-dark-mode .pesu-as-chip-active {
-        background: #2563eb;
-        border-color: #2563eb;
-        color: #ffffff;
-      }
-      html.pesu-dark-mode .pesu-as-chip-draft { background: #33270d; border-color: #b45309; color: #fcd34d; }
-      html.pesu-dark-mode .pesu-as-chip-todo { background: #3f1519; border-color: #991b1b; color: #fca5a5; }
+      .pesu-as-chip-active:hover { background: #e0b872; border-color: #e0b872; color: #1b1a17; }
+      .pesu-as-chip-draft { border-color: #6b5733; color: #d3a963; background: rgba(211, 169, 99, 0.1); }
+      .pesu-as-chip-draft.pesu-as-chip-active { background: #d3a963; border-color: #d3a963; color: #1b1a17; }
+      .pesu-as-chip-todo { border-color: rgba(207, 122, 107, 0.45); color: #e5a79c; background: rgba(207, 122, 107, 0.12); }
+      .pesu-as-chip-todo.pesu-as-chip-active { background: #cf7a6b; border-color: #cf7a6b; color: #191a1c; }
       .pesu-as-btn {
         appearance: none;
-        border: 1px solid #cbd5e1;
-        background: #ffffff;
-        color: #1e293b;
-        padding: 4px 10px;
-        border-radius: 5px;
+        border: 1px solid #6b5733;
+        background: transparent;
+        color: #d3a963;
+        padding: 5px 10px;
+        border-radius: 6px;
         font-size: 12px;
         font-weight: 600;
         cursor: pointer;
+        transition: background 0.14s ease, color 0.14s ease;
       }
-      .pesu-as-btn:disabled { opacity: 0.55; cursor: default; }
-      html.pesu-dark-mode .pesu-as-btn {
-        background: #2a2c31;
-        border-color: #3d4047;
-        color: #e7e6e1;
-      }
+      .pesu-as-btn:hover { background: rgba(211, 169, 99, 0.14); color: #f0d3a2; }
+      .pesu-as-btn:disabled { opacity: 0.45; cursor: default; }
       .pesu-as-badge {
         display: inline-flex;
         align-items: center;
         gap: 5px;
-        padding: 3px 8px;
+        padding: 3px 9px;
         border-radius: 999px;
-        font-size: 11.5px;
+        font-size: 11px;
         font-weight: 600;
         cursor: pointer;
         border: 1px solid transparent;
         white-space: nowrap;
       }
-      .pesu-as-b-submitted { background: #dcfce7; color: #166534; border-color: #86efac; }
-      .pesu-as-b-draft { background: #fef3c7; color: #92400e; border-color: #fcd34d; }
-      .pesu-as-b-todo { background: #fee2e2; color: #991b1b; border-color: #fca5a5; }
-      .pesu-as-b-missed { background: #f1f5f9; color: #475569; border-color: #cbd5e1; }
-      .pesu-as-b-resubmit { background: #dbeafe; color: #1e40af; border-color: #93c5fd; }
-      .pesu-as-b-empty { background: #ffedd5; color: #9a3412; border-color: #fdba74; }
-      html.pesu-dark-mode .pesu-as-b-submitted { background: #143622; color: #86efac; border-color: #22543d; }
-      html.pesu-dark-mode .pesu-as-b-draft { background: #33270d; color: #fcd34d; border-color: #78350f; }
-      html.pesu-dark-mode .pesu-as-b-todo { background: #3f1519; color: #fca5a5; border-color: #7f1d1d; }
-      html.pesu-dark-mode .pesu-as-b-missed { background: #26282e; color: #9ca3af; border-color: #374151; }
-      html.pesu-dark-mode .pesu-as-b-resubmit { background: #172554; color: #93c5fd; border-color: #1e3a8a; }
-      html.pesu-dark-mode .pesu-as-b-empty { background: #431407; color: #fdba74; border-color: #9a3412; }
+      .pesu-as-b-submitted { background: rgba(127, 168, 134, 0.16); color: #7fa886; border-color: rgba(127, 168, 134, 0.42); }
+      .pesu-as-b-draft { background: rgba(211, 169, 99, 0.16); color: #d3a963; border-color: #6b5733; }
+      .pesu-as-b-todo { background: rgba(207, 122, 107, 0.16); color: #cf7a6b; border-color: rgba(207, 122, 107, 0.45); }
+      .pesu-as-b-missed { background: #26282e; color: #9a9c9e; border-color: #34363b; }
+      .pesu-as-b-resubmit { background: rgba(211, 169, 99, 0.12); color: #e7e6e1; border-color: #d3a963; }
+      .pesu-as-b-empty { background: rgba(207, 122, 107, 0.12); color: #e5a79c; border-color: #6b5733; }
+      html.pesu-dark-mode .pesu-as-b-submitted { color: #9ec4a4; }
+      html.pesu-dark-mode .pesu-as-b-todo { color: #e5a79c; }
       .pesu-as-sub {
         margin-top: 3px;
         font-size: 11px;
-        color: #64748b;
+        color: #9a9c9e;
         max-width: 220px;
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
       }
-      html.pesu-dark-mode .pesu-as-sub { color: #9a9c9e; }
-      .pesu-as-due { color: #b45309; font-weight: 600; }
-      html.pesu-dark-mode .pesu-as-due { color: #fbbf24; }
+      .pesu-as-due { color: #d3a963; font-weight: 600; }
       .pesu-as-detail-box {
-        padding: 10px 14px;
-        background: #f8fafc;
-        border-top: 1px solid #e2e8f0;
+        padding: 11px 14px;
+        background: #191a1c;
+        border-top: 1px solid #34363b;
         font-size: 12px;
-        line-height: 1.5;
-        color: #1e293b;
-      }
-      html.pesu-dark-mode .pesu-as-detail-box {
-        background: #1b1c20;
-        border-top-color: #34363b;
+        line-height: 1.55;
         color: #e7e6e1;
       }
       #${MODAL_BANNER_ID} {
         margin: 0 0 12px;
         padding: 9px 12px;
-        border-radius: 5px;
+        border-radius: 6px;
         font-size: 12.5px;
         font-weight: 600;
-        border: 1px solid #cbd5e1;
+        border: 1px solid #34363b;
       }
     `;
     (document.head || document.documentElement).appendChild(style);
@@ -947,14 +920,14 @@
     state.cache[activeId] = info;
     scheduleSaveCache();
 
-    let bg = "#fef2f2";
-    let border = "#fca5a5";
-    let fg = "#991b1b";
+    let bg = "#212226";
+    let border = "rgba(207, 122, 107, 0.5)";
+    let fg = "#e5a79c";
     let msg = "Not submitted yet - attach your file or answer below, then click Submit.";
     if (info.kind === "submitted") {
-      bg = "#dcfce7";
-      border = "#86efac";
-      fg = "#166534";
+      bg = "#212226";
+      border = "rgba(127, 168, 134, 0.5)";
+      fg = "#9ec4a4";
       const what = info.uploadedFiles.length
         ? info.uploadedFiles.join(", ")
         : info.answerText
@@ -962,14 +935,14 @@
         : "saved response";
       msg = `Submitted (${what})${info.timestamp ? ` on ${info.timestamp}` : ""}.`;
     } else if (info.kind === "empty_submitted") {
-      bg = "#ffedd5";
-      border = "#fdba74";
-      fg = "#9a3412";
+      bg = "#212226";
+      border = "#6b5733";
+      fg = "#d3a963";
       msg = "Marked Submitted, but no uploaded file or answer text was detected.";
     } else if (info.kind === "draft") {
-      bg = "#fef3c7";
-      border = "#fcd34d";
-      fg = "#92400e";
+      bg = "#212226";
+      border = "#d3a963";
+      fg = "#d3a963";
       const what = info.uploadedFiles.length
         ? info.uploadedFiles.join(", ")
         : info.answerText
@@ -977,9 +950,9 @@
         : "saved draft";
       msg = `Saved Draft (${what}) - NOT submitted yet. Remember to click Submit before the deadline!`;
     } else if (info.kind === "resubmit") {
-      bg = "#dbeafe";
-      border = "#93c5fd";
-      fg = "#1e40af";
+      bg = "#212226";
+      border = "#d3a963";
+      fg = "#e7e6e1";
       msg = "Re-submission enabled - update your file/answer and click Submit.";
     }
 

@@ -7,21 +7,34 @@
 
   const titleEl = document.getElementById("title");
   const statusEl = document.getElementById("status");
+  const bootEl = document.getElementById("boot");
+  const bootTitleEl = document.getElementById("bootTitle");
   const frame = document.getElementById("frame");
   const saveBtn = document.getElementById("save");
 
   document.title = title + " - PESU-BUDDY";
 
   function showError(message) {
+    document.body.classList.remove("busy");
+    document.body.classList.add("failed");
+    if (bootEl) {
+      bootEl.classList.remove("gone");
+      bootEl.classList.add("error");
+    }
+    if (bootTitleEl) bootTitleEl.textContent = "Could not load paper";
     statusEl.textContent = message || "Could not load this paper.";
     statusEl.classList.add("err");
-    const link = document.createElement("a");
-    link.className = "link";
-    link.href = sourceUrl;
-    link.target = "_blank";
-    link.rel = "noopener";
-    link.textContent = " Open the original link";
-    statusEl.appendChild(link);
+    if (sourceUrl) {
+      const wrap = document.createElement("div");
+      const link = document.createElement("a");
+      link.className = "link";
+      link.href = sourceUrl;
+      link.target = "_blank";
+      link.rel = "noopener";
+      link.textContent = "Open the original link";
+      wrap.appendChild(link);
+      statusEl.appendChild(wrap);
+    }
   }
 
   function safeFileName(value) {
@@ -53,6 +66,8 @@
     try {
       const blob = new Blob([new Uint8Array(res.data)], { type: "application/pdf" });
       const blobUrl = URL.createObjectURL(blob);
+      document.body.classList.remove("busy");
+      if (bootEl) bootEl.classList.add("gone");
       statusEl.hidden = true;
       frame.classList.add("show");
       frame.src = blobUrl;
