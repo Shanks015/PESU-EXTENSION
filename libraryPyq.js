@@ -10,8 +10,11 @@ const LIBRARY_MEMBER_ID = "UEVTMTIwMjEwMDkzMw==";
 const LIBRARY_PASSWORD = "UEVTSk5NellyVzk=";
 
 const PYQ_CATEGORY = "Digital Library";
-const STORAGE_KEY = "pesuLibrarySearchCacheV2";
-const LINKS_KEY = "pesuLibraryPaperLinksV1";
+// V3: entries written before the download-link fields existed (or while the
+// library answered without fnDownload markup) pinned rows with no href —
+// "Open" went dead and Save reported "No PDF link for this record." A new key
+// drops every one of them in one move.
+const STORAGE_KEY = "pesuLibrarySearchCacheV3";
 const TTL = 24 * 60 * 60 * 1000;
 
 function decodeBase64(value) {
@@ -80,7 +83,55 @@ async function getLibraryAuthCookie() {
 
 const FETCH_TIMEOUT_MS = 10000;
 
+async function hasLibraryHostPermission() {
+  if (!chrome?.permissions?.contains) return true;
+  return new Promise((resolve) => {
+    try {
+      chrome.permissions.contains({ origins: [`${LIBRARY_BASE_URL}/*`] }, (ok) => resolve(Boolean(ok)));
+    } catch {
+      resolve(true);
+    }
+  });
+}
+
+async function diagnoseFetchFailure(originalErr) {
+  if (typeof navigator !== "undefined" && navigator.onLine === false) {
+    return new Error("You appear to be offline.");
+  }
+  const hasPerm = await hasLibraryHostPermission();
+  if (!hasPerm) {
+    return new Error(
+      `Site access for ${LIBRARY_BASE_URL} is disabled. Enable it in edge://extensions -> PESU-BUDDY -> Site access.`
+    );
+  }
+  // Probe with no-cors to tell a CORS/header block apart from a browser HTTPS-only or network block.
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 4000);
+  try {
+    await fetch(`${LIBRARY_BASE_URL}/MyPage.aspx`, {
+      method: "GET",
+      mode: "no-cors",
+      credentials: "omit",
+      signal: controller.signal,
+    });
+    return new Error(
+      `Browser blocked the library request (${originalErr?.message || "Failed to fetch"}). Check extension site access for ${LIBRARY_BASE_URL}.`
+    );
+  } catch {
+    return new Error(
+      `Cannot reach ${LIBRARY_BASE_URL}. Check if Edge Automatic HTTPS (HTTPS-Only mode), a VPN/proxy, or firewall is blocking plain HTTP to 14.143.33.149.`
+    );
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function fetchWithTimeout(url, options = {}, timeoutMs = FETCH_TIMEOUT_MS) {
+  if (!(await hasLibraryHostPermission())) {
+    throw new Error(
+      `Site access for ${LIBRARY_BASE_URL} is disabled. Enable it in edge://extensions -> PESU-BUDDY -> Site access.`
+    );
+  }
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -88,6 +139,9 @@ async function fetchWithTimeout(url, options = {}, timeoutMs = FETCH_TIMEOUT_MS)
   } catch (err) {
     if (err && err.name === "AbortError") {
       throw new Error("Library request timed out");
+    }
+    if (err && /failed to fetch/i.test(String(err.message || ""))) {
+      throw await diagnoseFetchFailure(err);
     }
     throw err;
   } finally {
@@ -366,13 +420,14 @@ function librarySearchTitle(query) {
   const ck = courseKeyFromQuery(query);
   if (ck) return `${ck})`;
   // Search.aspx matches txtTitle as a SQL substring, so strip trailing subtitles
-  // after separators (&, and, -, :) when multi-word clauses would miss shorter QP titles.
-  const clean = String(query || "")
-    .replace(/\([^)]*\)/g, " ")
-    .split(/\s+(?:and|&)\s+|\s+[-:]\s+/i)[0]
-    .replace(/[^a-zA-Z0-9\s]/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
+  // after separators (-, :) and only drop "&/and ..." when the left clause has
+  // at least 2 words (avoids collapsing "Design and Analysis of Algorithms" to "Design").
+  const withoutParens = String(query || "").replace(/\([^)]*\)/g, " ");
+  const beforeSubtitle = withoutParens.split(/\s+[-:]\s+/i)[0];
+  const andSplit = beforeSubtitle.split(/\s+(?:and|&)\s+/i);
+  const leftWords = andSplit[0].replace(/[^a-zA-Z0-9\s]/g, " ").trim().split(/\s+/).filter(Boolean);
+  const chosen = andSplit.length > 1 && leftWords.length >= 2 ? andSplit[0] : beforeSubtitle;
+  const clean = chosen.replace(/[^a-zA-Z0-9\s]/g, " ").replace(/\s+/g, " ").trim();
   return clean || String(query || "").replace(/[^a-zA-Z0-9\s]/g, " ").replace(/\s+/g, " ").trim();
 }
 
@@ -506,12 +561,15 @@ async function performLibrarySearch({ query, year }, { loadAllPages = false, max
   let entry = appendSearchPage({ query, year, totalResults: 0, results: [], complete: false, nextCursor: null, rawIds: [] }, firstPage);
 
   const pageLimit = maxPages > 0 ? maxPages : (needsAllPages ? 5 : 4);
+  let pageFetchFailed = false;
   for (let pc = 1; pc < pageLimit && !entry.complete; pc++) {
     try {
       const page = readSearchPage(await fetchNextSearchPage({ query, year, cursor: entry.nextCursor }), query);
       entry = appendSearchPage(entry, page);
     } catch {
-      // Return already-fetched pages instead of failing/hanging the entire search.
+      // Return already-fetched pages instead of failing/hanging the entire search,
+      // but remember the failure so a partial result is never cached as complete.
+      pageFetchFailed = true;
       break;
     }
   }
@@ -521,11 +579,8 @@ async function performLibrarySearch({ query, year }, { loadAllPages = false, max
     ...entry,
     results,
     totalResults: courseKeyFromQuery(query) ? results.length : entry.totalResults,
+    pageFetchFailed,
   };
-}
-
-function recordNumberFromId(recordId) {
-  return (String(recordId || "").match(/DL\s*(\d+)/i) || [])[1] || "";
 }
 
 function attachPaperLinks(results) {
@@ -535,7 +590,6 @@ function attachPaperLinks(results) {
       ...r,
       downloadPath,
       downloadUrl: toLibraryUrl(downloadPath),
-      canDownload: Boolean(downloadPath || recordNumberFromId(r.recordId)),
     };
   });
 }
@@ -575,8 +629,30 @@ export async function searchLibraryPyqs({ query, year, subjectName }) {
 
   const cacheKey = searchCacheKey(cleanQuery, cleanYear, cleanSubjectName);
   let entry = await readCachedSearch(cacheKey);
+  // An entry saved while the library answered with rows that carried no
+  // download link would pin "No PDF link for this record" for a whole day.
+  // Treat it as a miss and ask the library again.
+  if (entry && Array.isArray(entry.results) && entry.results.length > 0 &&
+      entry.results.every((r) => !r || !r.downloadPath)) {
+    entry = null;
+  }
   if (!entry) {
     entry = await performLibrarySearch({ query: cleanQuery, year: cleanYear });
+    // A session cookie the library server already invalidated still passes
+    // ensureLibraryCookie's "is there a cookie?" check, and the search then
+    // answers with the full result grid minus every fnDownload button: rows
+    // render, but none carries a link — "Open" goes dead and Save reports
+    // "No PDF link for this record". Sign in afresh and search once more.
+    if (entry.results.length > 0 && entry.results.every((r) => !r.downloadPath)) {
+      try {
+        await loginToLibrary();
+        const retried = await performLibrarySearch({ query: cleanQuery, year: cleanYear });
+        if (retried.results.some((r) => r.downloadPath)) entry = retried;
+      } catch {
+        // Keep the first response; the read-time guard will treat the cached
+        // link-less entry as a miss and try again on the next search.
+      }
+    }
     if (cleanSubjectName) {
       const isCodeQuery = Boolean(courseKeyFromQuery(cleanQuery));
       const filtered = filterResultsBySubjectName(entry.results, cleanSubjectName, { isCodeQuery });
@@ -588,16 +664,11 @@ export async function searchLibraryPyqs({ query, year, subjectName }) {
     }
     // Never cache an empty search — a transient library failure would otherwise
     // make the course look like it has no papers for the rest of the day.
-    if (entry.results.length > 0) await writeCachedSearch(cacheKey, entry);
+    // A search that died mid-pagination returns its rows to the caller but is
+    // not cached either: the next search must fetch the missing pages again.
+    if (entry.results.length > 0 && !entry.pageFetchFailed) await writeCachedSearch(cacheKey, entry);
   }
   return { ...entry, results: await attachPaperLinks(entry.results) };
-}
-
-export async function openLibraryPyq(paper) {
-  const url = paper.downloadUrl || toLibraryUrl(paper.downloadPath);
-  if (!url) throw new Error("This paper is not available");
-  await chrome.tabs.create({ url });
-  return { url };
 }
 
 export async function downloadLibraryPyq(paper) {
@@ -617,7 +688,7 @@ export async function downloadLibraryPyq(paper) {
   }
   const dataUrl = `data:application/pdf;base64,${btoa(binary)}`;
   const fallbackName = `PYQ_${Date.now()}`;
-  const safeName = (paper.title || fallbackName).replace(/[<>:"/\\|?*]/g, "_").replace(/\s+/g, "_").slice(0, 120) || fallbackName;
+  const safeName = (paper.title || fallbackName).replace(/[<>:"/\\|?*]/g, "_").replace(/\s+/g, "_").slice(0, 80) || fallbackName;
   const fileName = safeName.toLowerCase().endsWith(".pdf") ? safeName : `${safeName}.pdf`;
   const downloadId = await new Promise((resolve, reject) => {
     chrome.downloads.download({ url: dataUrl, filename: `PESU_QPs/${fileName}`, saveAs: false }, (id) => {

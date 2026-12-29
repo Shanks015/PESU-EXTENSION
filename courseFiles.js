@@ -1065,6 +1065,210 @@
       : null;
   }
 
+  /* ─── AES-256 (PDF 2.0: V=5, R=5/6) ─────────────────────────────────────
+     Streams and strings are PKCS7-padded, so WebCrypto decrypts them directly
+     in decryptObjectBytes. /UE is the one exception: the32-byte file key
+     wrapped in CBC with no padding, which WebCrypto refuses to decrypt - hence
+     the small raw block decrypt below, used only for that single unwrap. */
+
+  let aesSboxCache = null;
+  let aesInvSboxCache = null;
+
+  function aesSbox() {
+    if (aesSboxCache) return aesSboxCache;
+    // Standard AES S-box: multiplicative inverse in GF(2^8) then the affine
+    // transform. Generated rather than transcribed so a table typo cannot get
+    // past the NIST AES-256 vector in the acceptance test.
+    const sbox = new Uint8Array(256);
+    const rotl8 = (v, n) => (((v << n) | (v >> (8 - n))) & 0xff);
+    let p = 1;
+    let q = 1;
+    do {
+      p = (p ^ ((p << 1) & 0xff) ^ (p & 0x80 ? 0x1b : 0)) & 0xff;
+      q = (q ^ (q << 1)) & 0xff;
+      q = (q ^ (q << 2)) & 0xff;
+      q = (q ^ (q << 4)) & 0xff;
+      if (q & 0x80) q ^= 0x09;
+      const x = q ^ rotl8(q, 1) ^ rotl8(q, 2) ^ rotl8(q, 3) ^ rotl8(q, 4);
+      sbox[p] = (x ^ 0x63) & 0xff;
+    } while (p !== 1);
+    sbox[0] = 0x63;
+
+    const inv = new Uint8Array(256);
+    for (let i = 0; i < 256; i++) inv[sbox[i]] = i;
+    aesSboxCache = sbox;
+    aesInvSboxCache = inv;
+    return sbox;
+  }
+
+  function aesInvSbox() {
+    aesSbox();
+    return aesInvSboxCache;
+  }
+
+  function aes256ExpandKey(key) {
+    const sbox = aesSbox();
+    const w = new Uint32Array(60);
+    for (let i = 0; i < 8; i++) {
+      w[i] =
+        ((key[4 * i] << 24) | (key[4 * i + 1] << 16) | (key[4 * i + 2] << 8) | key[4 * i + 3]) >>> 0;
+    }
+    let rcon = 1;
+    const subWord = (t) =>
+      ((sbox[(t >>> 24) & 0xff] << 24) |
+        (sbox[(t >>> 16) & 0xff] << 16) |
+        (sbox[(t >>> 8) & 0xff] << 8) |
+        sbox[t & 0xff]) >>>
+      0;
+    for (let i = 8; i < 60; i++) {
+      let t = w[i - 1];
+      if (i % 8 === 0) {
+        t = subWord(((t << 8) | (t >>> 24)) >>> 0);
+        t = (t ^ (rcon << 24)) >>> 0;
+        rcon = ((rcon << 1) ^ (rcon & 0x80 ? 0x1b : 0)) & 0xff;
+      } else if (i % 8 === 4) {
+        t = subWord(t);
+      }
+      w[i] = (w[i - 8] ^ t) >>> 0;
+    }
+    return w;
+  }
+
+  function aes256DecryptBlock(w, block) {
+    const inv = aesInvSbox();
+    const s = new Uint8Array(16);
+    s.set(block);
+    const addRoundKey = (wordIdx) => {
+      for (let c = 0; c < 4; c++) {
+        const kw = w[wordIdx + c];
+        s[4 * c] ^= (kw >>> 24) & 0xff;
+        s[4 * c + 1] ^= (kw >>> 16) & 0xff;
+        s[4 * c + 2] ^= (kw >>> 8) & 0xff;
+        s[4 * c + 3] ^= kw & 0xff;
+      }
+    };
+    const invShiftRows = () => {
+      const t = s.slice();
+      for (let r = 1; r < 4; r++) {
+        for (let c = 0; c < 4; c++) {
+          s[r + 4 * c] = t[r + 4 * ((c - r + 4) % 4)];
+        }
+      }
+    };
+    const gfMul = (a, b) => {
+      let r = 0;
+      let x = a;
+      let n = b;
+      while (n) {
+        if (n & 1) r ^= x;
+        x = ((x << 1) ^ (x & 0x80 ? 0x1b : 0)) & 0xff;
+        n >>= 1;
+      }
+      return r;
+    };
+
+    addRoundKey(56);
+    for (let round = 13; round >= 1; round--) {
+      invShiftRows();
+      for (let i = 0; i < 16; i++) s[i] = inv[s[i]];
+      addRoundKey(round * 4);
+      for (let c = 0; c < 4; c++) {
+        const i = 4 * c;
+        const a = s[i];
+        const b = s[i + 1];
+        const d = s[i + 2];
+        const e = s[i + 3];
+        s[i] = gfMul(a, 14) ^ gfMul(b, 11) ^ gfMul(d, 13) ^ gfMul(e, 9);
+        s[i + 1] = gfMul(a, 9) ^ gfMul(b, 14) ^ gfMul(d, 11) ^ gfMul(e, 13);
+        s[i + 2] = gfMul(a, 13) ^ gfMul(b, 9) ^ gfMul(d, 14) ^ gfMul(e, 11);
+        s[i + 3] = gfMul(a, 11) ^ gfMul(b, 13) ^ gfMul(d, 9) ^ gfMul(e, 14);
+      }
+    }
+    invShiftRows();
+    for (let i = 0; i < 16; i++) s[i] = inv[s[i]];
+    addRoundKey(0);
+    return s;
+  }
+
+  function aes256CbcDecryptRaw(key, iv, data) {
+    const w = aes256ExpandKey(key);
+    const out = new Uint8Array(data.length);
+    let prev = iv;
+    for (let off = 0; off < data.length; off += 16) {
+      const block = data.subarray(off, off + 16);
+      const plain = aes256DecryptBlock(w, block);
+      for (let j = 0; j < 16; j++) out[off + j] = plain[j] ^ prev[j];
+      prev = block;
+    }
+    return out;
+  }
+
+  async function aes128CbcEncryptRaw(key, iv, data) {
+    const subtle = subtleCrypto();
+    if (!subtle) throw new Error("WebCrypto unavailable for AES encryption");
+    const cryptoKey = await subtle.importKey("raw", key, { name: "AES-CBC" }, false, ["encrypt"]);
+    const ct = await subtle.encrypt({ name: "AES-CBC", iv }, cryptoKey, data);
+    // WebCrypto appends a PKCS7 block; Algorithm 2.B needs raw CBC, and this
+    // input is always a whole number of blocks, so that block is dropped.
+    return new Uint8Array(ct).slice(0, data.length);
+  }
+
+  // PDF 2.0 Algorithm 2.B with the empty password: check /U, then unwrap the
+  //32-byte file encryption key from /UE. Returns null on any mismatch so the
+  // caller falls back to the raster path - exactly what happened before.
+  async function deriveAes256FileKey(U, UE, revision) {
+    const subtle = subtleCrypto();
+    if (!subtle || (revision !== 5 && revision !== 6)) return null;
+    if (!U || U.length < 48 || !UE || UE.length !== 32) return null;
+
+    const password = new Uint8Array(0);
+    const userPassword = U.subarray(0, 32);
+    const validationSalt = U.subarray(32, 40);
+    const keySalt = U.subarray(40, 48);
+    const cat = (a, b) => {
+      const out = new Uint8Array(a.length + b.length);
+      out.set(a, 0);
+      out.set(b, a.length);
+      return out;
+    };
+
+    // _hash(password, input, userBytes): R=5 is one SHA-256; R=6 runs
+    // Algorithm 2.B - repeat {AES-128-CBC encrypt (no padding) of (k x64),
+    // then hash picked by sum(first 16 bytes of e) mod 3} until64 rounds have
+    // passed and e's last byte stops growing past i - 32.
+    const hash = async (input, userBytes) => {
+      if (revision === 5) {
+        return new Uint8Array(await subtle.digest("SHA-256", input));
+      }
+      let k = new Uint8Array(await subtle.digest("SHA-256", input)).subarray(0, 32);
+      let e = new Uint8Array([0]);
+      let i = 0;
+      while (i < 64 || e[e.length - 1] > i - 32) {
+        const combined = new Uint8Array(password.length + k.length + userBytes.length);
+        combined.set(password, 0);
+        combined.set(k, password.length);
+        combined.set(userBytes, password.length + k.length);
+        const k1 = new Uint8Array(combined.length * 64);
+        for (let j = 0; j < 64; j++) k1.set(combined, j * combined.length);
+        e = await aes128CbcEncryptRaw(k.subarray(0, 16), k.subarray(16, 32), k1);
+        let sum = 0;
+        for (let b = 0; b < 16; b++) sum += e[b];
+        const r = sum % 3;
+        k = new Uint8Array(
+          await subtle.digest(r === 0 ? "SHA-256" : r === 1 ? "SHA-384" : "SHA-512", e)
+        );
+        i++;
+      }
+      return k.subarray(0, 32);
+    };
+
+    const empty = new Uint8Array(0);
+    const uCheck = await hash(cat(password, validationSalt), empty);
+    if (!bytesEqual(uCheck, userPassword, 32)) return null;
+    const uKey = await hash(cat(password, keySalt), empty);
+    return aes256CbcDecryptRaw(uKey, new Uint8Array(16), UE);
+  }
+
   async function decryptObjectBytes(fileKey, objNum, genNum, mode, rawBytes) {
     if (mode === "identity") return rawBytes;
     const data = rawBytes instanceof Uint8Array ? rawBytes : new Uint8Array(rawBytes);
@@ -1072,6 +1276,20 @@
 
     if (mode === "v2") {
       return rc4Crypt(objectKeyFor(fileKey, objNum, genNum, false), data);
+    }
+
+    if (mode === "aes256") {
+      // AESV3: every object is encrypted with the file key itself - no
+      // per-object derivation (ISO 32000-2). PKCS7 padding means WebCrypto
+      // can do the whole job.
+      if (data.length <= 16) return new Uint8Array(0);
+      const subtle = subtleCrypto();
+      if (!subtle) throw new Error("WebCrypto unavailable for AES decryption");
+      const iv = data.slice(0, 16);
+      const ct = data.slice(16);
+      const cryptoKey = await subtle.importKey("raw", fileKey, { name: "AES-CBC" }, false, ["decrypt"]);
+      const plain = await subtle.decrypt({ name: "AES-CBC", iv }, cryptoKey, ct);
+      return new Uint8Array(plain);
     }
 
     if (mode === "aes128") {
@@ -1139,7 +1357,11 @@
 
       const V = vNum.asNumber();
       const R = rNum.asNumber();
-      if ((V !== 1 && V !== 2 && V !== 4) || (R !== 2 && R !== 3 && R !== 4)) {
+      if (V === 5) {
+        // PDF 2.0 AES-256 owner-locks: accepted here, key unwrapped from /UE
+        // below. Anything but R=5/6 stays unsupported (falls back to raster).
+        if (R !== 5 && R !== 6) return null;
+      } else if ((V !== 1 && V !== 2 && V !== 4) || (R !== 2 && R !== 3 && R !== 4)) {
         return null;
       }
 
@@ -1189,51 +1411,70 @@
         keyLenBits = lenObj ? lenObj.asNumber() : Math.max(stmInfo.bits, strInfo.bits, 128);
       }
 
+      if (V === 5) {
+        // V=5 always uses AES-256 with the file key directly, whatever the
+        // crypt filter's CFM says (ISO 32000-2; pdf.js treats it the same).
+        stmMode = "aes256";
+        strMode = "aes256";
+      }
+
       const keyLenBytes = Math.max(5, Math.min(16, Math.floor(keyLenBits / 8)));
-      if ((stmMode === "aes128" || strMode === "aes128") && !subtleCrypto()) return null;
+      const needsSubtle =
+        stmMode === "aes128" || stmMode === "aes256" || strMode === "aes128" || strMode === "aes256";
+      if (needsSubtle && !subtleCrypto()) return null;
 
-      // Algorithm 2: compute encryption key for empty user password "".
-      const pVal = pNum.asNumber() | 0;
-      const tailLen = R >= 4 && !encryptMetadata ? 4 : 0;
-      const kInput = new Uint8Array(32 + 32 + 4 + id0.length + tailLen);
-      kInput.set(PDF_PWD_PADDING, 0);
-      kInput.set(O.subarray(0, 32), 32);
-      kInput[64] = pVal & 0xff;
-      kInput[65] = (pVal >> 8) & 0xff;
-      kInput[66] = (pVal >> 16) & 0xff;
-      kInput[67] = (pVal >>> 24) & 0xff;
-      kInput.set(id0, 68);
-      if (tailLen) {
-        const t = 68 + id0.length;
-        kInput[t] = 0xff;
-        kInput[t + 1] = 0xff;
-        kInput[t + 2] = 0xff;
-        kInput[t + 3] = 0xff;
-      }
-
-      let digest = md5Bytes(kInput);
-      if (R >= 3) {
-        for (let i = 0; i < 50; i++) {
-          digest = md5Bytes(digest.subarray(0, keyLenBytes));
-        }
-      }
-      const fileKey = digest.slice(0, keyLenBytes);
-
-      // Verify empty user password against /U before modifying any objects.
-      if (R === 2) {
-        const expected = rc4Crypt(fileKey, PDF_PWD_PADDING);
-        if (!bytesEqual(expected, U, 32)) return null;
+      let fileKey;
+      if (V === 5) {
+        // PDF 2.0 Algorithm 2.B with the empty password: /U validates, /UE
+        // unwraps the32-byte file key (AES-256-CBC, zero IV, no padding).
+        const ueObj = encryptDict.lookup(PDFName.of("UE"));
+        const UE = ueObj && typeof ueObj.asBytes === "function" ? ueObj.asBytes() : null;
+        fileKey = await deriveAes256FileKey(U, UE, R);
+        if (!fileKey) return null;
       } else {
-        const uSeed = new Uint8Array(PDF_PWD_PADDING.length + id0.length);
-        uSeed.set(PDF_PWD_PADDING, 0);
-        uSeed.set(id0, PDF_PWD_PADDING.length);
-        let uCheck = rc4Crypt(fileKey, md5Bytes(uSeed));
-        for (let i = 1; i <= 19; i++) {
-          const iterKey = new Uint8Array(fileKey.length);
-          for (let j = 0; j < fileKey.length; j++) iterKey[j] = fileKey[j] ^ i;
-          uCheck = rc4Crypt(iterKey, uCheck);
+        // Algorithm 2: compute encryption key for empty user password "".
+        const pVal = pNum.asNumber() | 0;
+        const tailLen = R >= 4 && !encryptMetadata ? 4 : 0;
+        const kInput = new Uint8Array(32 + 32 + 4 + id0.length + tailLen);
+        kInput.set(PDF_PWD_PADDING, 0);
+        kInput.set(O.subarray(0, 32), 32);
+        kInput[64] = pVal & 0xff;
+        kInput[65] = (pVal >> 8) & 0xff;
+        kInput[66] = (pVal >> 16) & 0xff;
+        kInput[67] = (pVal >>> 24) & 0xff;
+        kInput.set(id0, 68);
+        if (tailLen) {
+          const t = 68 + id0.length;
+          kInput[t] = 0xff;
+          kInput[t + 1] = 0xff;
+          kInput[t + 2] = 0xff;
+          kInput[t + 3] = 0xff;
         }
-        if (!bytesEqual(uCheck, U, 16)) return null;
+
+        let digest = md5Bytes(kInput);
+        if (R >= 3) {
+          for (let i = 0; i < 50; i++) {
+            digest = md5Bytes(digest.subarray(0, keyLenBytes));
+          }
+        }
+        fileKey = digest.slice(0, keyLenBytes);
+
+        // Verify empty user password against /U before modifying any objects.
+        if (R === 2) {
+          const expected = rc4Crypt(fileKey, PDF_PWD_PADDING);
+          if (!bytesEqual(expected, U, 32)) return null;
+        } else {
+          const uSeed = new Uint8Array(PDF_PWD_PADDING.length + id0.length);
+          uSeed.set(PDF_PWD_PADDING, 0);
+          uSeed.set(id0, PDF_PWD_PADDING.length);
+          let uCheck = rc4Crypt(fileKey, md5Bytes(uSeed));
+          for (let i = 1; i <= 19; i++) {
+            const iterKey = new Uint8Array(fileKey.length);
+            for (let j = 0; j < fileKey.length; j++) iterKey[j] = fileKey[j] ^ i;
+            uCheck = rc4Crypt(iterKey, uCheck);
+          }
+          if (!bytesEqual(uCheck, U, 16)) return null;
+        }
       }
 
       const encRefObjNum = encEntry instanceof PDFRef ? encEntry.objectNumber : -1;
@@ -1356,7 +1597,17 @@
 
         const page = await pdfDoc.getPage(p);
         const baseVp = page.getViewport({ scale: 1 });
-        const scale = Math.min(1.25, 1100 / Math.max(baseVp.width, 1));
+        // Dynamic raster quality: aim for ~168 dpi instead of a fixed pixel
+        // width, so A4s, 4:3 slides, 16:9 slides and scans each get pixel
+        // counts fitting their own physical size. Clamped to [1, 3.5]x, then
+        // capped at 6 MP so a single canvas stays around 24 MB of RGBA.
+        let scale = 168 / 72;
+        if (scale < 1) scale = 1;
+        else if (scale > 3.5) scale = 3.5;
+        const budget = 6000000;
+        if (baseVp.width * baseVp.height * scale * scale > budget) {
+          scale = Math.sqrt(budget / Math.max(baseVp.width * baseVp.height, 1));
+        }
         const renderVp = page.getViewport({ scale });
         canvas.width = Math.max(1, Math.round(renderVp.width));
         canvas.height = Math.max(1, Math.round(renderVp.height));
@@ -1368,7 +1619,7 @@
 
         const prevPromise = pendingEmbed;
         pendingEmbed = (async () => {
-          const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.78));
+          const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.92));
           if (!blob) throw new Error("Could not encode decrypted page");
           const jpgBuf = await blob.arrayBuffer();
           const img = await target.embedJpg(jpgBuf);
@@ -1727,12 +1978,13 @@
   }
 
   function fileNameFor(number, title, ext) {
-    let base = sanitizeName(title, "file", 70);
+    let base = sanitizeName(title, "file", 80);
     const titleExt = extensionOf(base);
     if (titleExt && titleExt.toLowerCase() === String(ext).toLowerCase()) {
       base = base.slice(0, -titleExt.length).replace(/[.\s]+$/g, "");
     }
-    return `${String(number).padStart(2, "0")}_${base || "file"}${ext}`;
+    const prefix = number == null ? "" : `${String(number).padStart(2, "0")}_`;
+    return `${prefix}${base || "file"}${ext}`;
   }
 
   function unitNumber(unit, index) {
@@ -1880,7 +2132,7 @@
 
     const originalsAdd = (unit, index, group, title, bytes, ext, opts) => {
       const name = uniquePath(
-        `Originals/${unitFolderName(unit, index)}/${sanitizeName(group.typeLabel, "Files", 24)}/${sanitizeName(title, "file", 70)}${ext}`,
+        `Originals/${unitFolderName(unit, index)}/${sanitizeName(group.typeLabel, "Files", 24)}/${sanitizeName(title, "file", 80)}${ext}`,
         usedPaths
       );
       zip.file(name, bytes);
@@ -1912,21 +2164,17 @@
     const rebuildAsIs = async () => {
       const rebuilt = new JSZip();
       const rebuiltUsed = new Set();
-      const counters = new Map();
       for (const meta of originalMeta) {
         const bytes = await zip.file(meta.path).async("uint8array");
         const targetPath = meta.keepInOriginals
           ? uniquePath(meta.path, rebuiltUsed)
           : (() => {
-              const key = `${meta.index}:${meta.group.typeId}`;
-              const number = (counters.get(key) || 0) + 1;
-              counters.set(key, number);
               return uniquePath(
                 makeZipPath(
                   meta.unit,
                   meta.index,
                   meta.group.typeLabel,
-                  fileNameFor(number, meta.title, meta.ext)
+                  fileNameFor(null, meta.title, meta.ext)
                 ),
                 rebuiltUsed
               );
@@ -1954,7 +2202,6 @@
       for (let i = 0; i < scan.units.length; i++) {
         const entry = scan.units[i];
         for (const group of entry.groups) {
-          let number = 0;
           for (const item of group.items) {
             if (shouldCancel && shouldCancel()) throw cancelledError();
             try {
@@ -1966,9 +2213,8 @@
               } else if (detected.isMedia) {
                 saveMediaLinkAsText(entry.unit, i, group, item);
               } else {
-                number++;
                 const path = uniquePath(
-                  makeZipPath(entry.unit, i, group.typeLabel, fileNameFor(number, item.title, detected.ext)),
+                  makeZipPath(entry.unit, i, group.typeLabel, fileNameFor(null, item.title, detected.ext)),
                   usedPaths
                 );
                 zip.file(path, file.bytes);

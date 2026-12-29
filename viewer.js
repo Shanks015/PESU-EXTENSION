@@ -16,6 +16,8 @@ const zoomLabel = $("zoomLabel");
 const forceOcrBtn = $("forceOcrBtn");
 const downloadBtn = $("downloadBtn");
 const downloadMenu = $("downloadMenu");
+const originalBtn = $("originalBtn");
+const originalNote = $("originalNote");
 const menuNote = $("menuNote");
 const openBtn = $("openBtn");
 
@@ -83,6 +85,10 @@ const state = {
   pendingExport: null,
   sourceUrl: "",
   sourceBlob: null,
+  // What the original file actually is ({ext, type, label}) and whether
+  // pdf.js failed to open it - together they power the Original download.
+  originalType: null,
+  loadFailed: false,
 };
 
 /* ───────────── helpers ───────────── */
@@ -150,17 +156,20 @@ function setBusy(busy) {
 
 // Download becomes available as soon as every slide has paint on it. OCR can
 // keep running in the background; the file simply carries the text found so far.
+// When the preview failed entirely, the button still opens for the Original
+// download - the exports need pages, the original doesn't.
 function updateDownloadState() {
   const ready =
     state.pages.length > 0 &&
     state.pages.every((record) => record.painted || record.paintFailed);
-  downloadBtn.disabled = state.exporting || !ready;
+  const originalOnly = state.loadFailed && Boolean(state.sourceBlob);
+  downloadBtn.disabled = state.exporting || !(ready || originalOnly);
   openBtn.disabled = !(state.sourceBlob || state.sourceUrl);
 
   downloadBtn.title =
     state.busy && state.mode === "ocr"
       ? "Text recognition is still running - the download starts automatically when it finishes"
-      : "Save these slides as a file";
+      : "Save the original file or these slides as a file";
 }
 
 function hideBoot() {
@@ -1151,13 +1160,18 @@ window.addEventListener("message", async (event) => {
 
     state.sourceUrl = String(msg.url || "");
     state.sourceBlob = null;
+    state.loadFailed = false;
     try {
-      // Copy before PDF.js touches the buffer, so "Open in a new tab" still
-      // has bytes to show if the worker detaches the original.
-      state.sourceBlob = new Blob([msg.buffer], { type: "application/pdf" });
+      // Work out what the file is before pdf.js gets its hands on the buffer,
+      // then keep a copy: "Open in a new tab" and Download → Original both
+      // read these bytes, even if the worker detaches the original.
+      state.originalType = detectSourceType(new Uint8Array(msg.buffer), state.sourceUrl);
+      state.sourceBlob = new Blob([msg.buffer], { type: state.originalType.type });
     } catch {
+      state.originalType = null;
       state.sourceBlob = null;
     }
+    updateOriginalLabel();
     updateDownloadState();
 
     try {
@@ -1165,8 +1179,26 @@ window.addEventListener("message", async (event) => {
       await openDocument(pdf);
     } catch (err) {
       console.error(err);
-      dockEl.hidden = true;
-      showBootError("Couldn't read this PDF", err?.message || String(err));
+      // Keep the dock up: the Original download works even when pdf.js can't
+      // read the file (Word, PowerPoint, corrupt bytes).
+      state.loadFailed = true;
+      dockEl.hidden = false;
+      forceOcrBtn.hidden = true;
+      setBusy(false);
+      pagesEl.replaceChildren();
+      state.pages = [];
+      hideBoot();
+
+      const note = document.createElement("div");
+      note.className = "fallback-note";
+      const type = state.originalType;
+      note.textContent =
+        type && type.ext !== "pdf"
+          ? `This is a ${type.label} file (.${type.ext}) - the viewer only previews PDFs. Use Download → Original to save it as-is.`
+          : `Couldn't read this PDF - ${err?.message || String(err)}. Use Download → Original to save the file as-is.`;
+      pagesEl.appendChild(note);
+      setStatus(type ? `${type.label} file received.` : "Preview failed.");
+      updateDownloadState();
     }
   }
 });
@@ -1268,6 +1300,115 @@ const EXPORT_FORMATS = {
   },
 };
 
+/* ───────────── original file ───────────── */
+
+const SOURCE_TYPES = {
+  pdf: { type: "application/pdf", label: "PDF" },
+  docx: {
+    type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    label: "Word",
+  },
+  pptx: {
+    type: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    label: "PowerPoint",
+  },
+  xlsx: { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", label: "Excel" },
+  doc: { type: "application/msword", label: "Word" },
+  ppt: { type: "application/vnd.ms-powerpoint", label: "PowerPoint" },
+  xls: { type: "application/vnd.ms-excel", label: "Excel" },
+  rtf: { type: "application/rtf", label: "RTF" },
+  zip: { type: "application/zip", label: "ZIP" },
+  png: { type: "image/png", label: "PNG" },
+  jpg: { type: "image/jpeg", label: "JPEG" },
+  gif: { type: "image/gif", label: "GIF" },
+};
+
+function typeKey(ext) {
+  const known = SOURCE_TYPES[ext];
+  return {
+    ext,
+    type: known ? known.type : "application/octet-stream",
+    label: known ? known.label : ext.toUpperCase(),
+  };
+}
+
+const latin1 = (u8) => {
+  let out = "";
+  for (let i = 0; i < u8.length; i++) out += String.fromCharCode(u8[i]);
+  return out;
+};
+
+function urlExtension(url) {
+  try {
+    const match = new URL(url, window.location.href).pathname.match(/\.([A-Za-z0-9]{1,8})$/);
+    return match ? match[1].toLowerCase() : "";
+  } catch {
+    return "";
+  }
+}
+
+// What these bytes actually are: the magic wins, the URL breaks ties (the
+// legacy .doc/.ppt/.xls trio shares one OLE signature).
+function detectSourceType(bytes, url) {
+  const fromUrl = urlExtension(url);
+  const urlKnown = Object.prototype.hasOwnProperty.call(SOURCE_TYPES, fromUrl) ? fromUrl : "";
+  const head = bytes.subarray(0, 16384);
+  const starts = (sig, off = 0) => sig.every((b, i) => head[off + i] === b);
+
+  if (starts([0x25, 0x50, 0x44, 0x46])) return typeKey("pdf"); // %PDF
+  if (starts([0x50, 0x4b, 0x03, 0x04]) || starts([0x50, 0x4b, 0x05, 0x06])) {
+    // OOXML zips name their root folder in a local file header near the top.
+    const headStr = latin1(head);
+    if (headStr.includes("word/")) return typeKey("docx");
+    if (headStr.includes("ppt/")) return typeKey("pptx");
+    if (headStr.includes("xl/")) return typeKey("xlsx");
+    return typeKey(["docx", "pptx", "xlsx", "zip"].includes(urlKnown) ? urlKnown : "zip");
+  }
+  if (starts([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1])) {
+    // One OLE container for .doc/.ppt/.xls - only the URL can tell them apart.
+    const legacy = ["doc", "ppt", "xls"].includes(urlKnown) ? urlKnown : "doc";
+    return typeKey(legacy);
+  }
+  if (latin1(head.subarray(0, 5)) === "{\\rtf") return typeKey("rtf");
+  if (starts([0x89, 0x50, 0x4e, 0x47])) return typeKey("png");
+  if (starts([0xff, 0xd8, 0xff])) return typeKey("jpg");
+  if (latin1(head.subarray(0, 4)) === "GIF8") return typeKey("gif");
+  return typeKey(urlKnown || "pdf");
+}
+
+function updateOriginalLabel() {
+  const type = state.originalType;
+  originalNote.textContent = type
+    ? `.${type.ext} · byte-for-byte original`
+    : "byte-for-byte original";
+}
+
+function originalFileName(ext) {
+  const base = String(state.docName || "").trim() || "pesu-file";
+  const match = base.match(/\.([A-Za-z0-9]{1,8})$/);
+  if (match && Object.prototype.hasOwnProperty.call(SOURCE_TYPES, match[1].toLowerCase())) {
+    return match[1].toLowerCase() === ext ? base : `${base.slice(0, match.index)}.${ext}`;
+  }
+  return `${base}.${ext}`;
+}
+
+async function downloadOriginal() {
+  if (state.exporting || !state.sourceBlob) return;
+  const type = state.originalType || typeKey("pdf");
+  try {
+    const bytes = new Uint8Array(await state.sourceBlob.arrayBuffer());
+    const fileName = originalFileName(type.ext);
+    saveBlob(bytes, { type: type.type }, fileName);
+    closeDownloadMenu();
+    setStatus(`Saved ${fileName}.`);
+  } catch (err) {
+    console.error(err);
+    setStatus("The original file couldn't be saved.");
+  }
+}
+
+originalBtn.addEventListener("click", downloadOriginal);
+
 function closeDownloadMenu() {
   downloadMenu.hidden = true;
   downloadBtn.setAttribute("aria-expanded", "false");
@@ -1277,13 +1418,23 @@ function openDownloadMenu() {
   downloadMenu.hidden = false;
   downloadBtn.setAttribute("aria-expanded", "true");
 
+  // Original needs only the bytes; the three exports need rendered pages.
+  const hasPages = state.pages.length > 0;
+  originalBtn.hidden = !state.sourceBlob;
+  downloadMenu.querySelectorAll("[data-format]").forEach((item) => {
+    item.hidden = !hasPages;
+  });
+
   // The file is only complete once OCR has finished. Say so up front instead
   // of letting someone save a half-read deck.
   const reading = state.busy && state.mode === "ocr";
-  menuNote.hidden = !reading;
+  const previewless = state.loadFailed && Boolean(state.sourceBlob);
+  menuNote.hidden = !(reading || previewless);
   if (reading) {
     menuNote.textContent =
       "Text recognition is still running. The download starts automatically once every slide has selectable text.";
+  } else if (previewless) {
+    menuNote.textContent = "This file can't be previewed here - only the original can be saved.";
   }
 }
 

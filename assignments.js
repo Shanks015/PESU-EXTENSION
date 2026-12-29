@@ -121,7 +121,8 @@
       (info.uploadedFiles && info.uploadedFiles.length > 0) ||
         info.answerText ||
         info.commentText ||
-        info.uploadedStudFileId
+        info.uploadedStudFileId ||
+        info.deleteLinkSeen
     );
     if (ss === 1) {
       return hasWork ? "submitted" : "empty_submitted";
@@ -181,10 +182,16 @@
       const leg = fs.querySelector("legend");
       return leg && /uploaded\s*materials/i.test(cleanText(leg.textContent));
     });
+    // A Delete affordance only exists next to a file PESU already stored, so it
+    // is evidence of an upload even when the filename itself never parses.
+    let deleteLinkSeen = false;
     if (studentFieldset) {
       studentFieldset.querySelectorAll("a").forEach((a) => {
         const href = a.getAttribute("href") || "";
-        if (/delete/i.test(a.getAttribute("title") || "")) return;
+        if (/delete/i.test(a.getAttribute("title") || "")) {
+          deleteLinkSeen = true;
+          return;
+        }
         if (/studentAssignmentPrintView/i.test(href) || cleanText(a.textContent)) {
           pushFile(a.textContent);
         }
@@ -198,6 +205,13 @@
     }
     if (!uploadedFiles.length) {
       doc.querySelectorAll('a[href*="studentAssignmentPrintView"]').forEach((a) => pushFile(a.textContent));
+    }
+    if (!deleteLinkSeen) {
+      // Scoped to title/href so a stray "Delete" label in prose cannot promote
+      // an untouched assignment to a saved draft.
+      deleteLinkSeen = Array.from(doc.querySelectorAll("a")).some((a) =>
+        /delete/i.test(`${a.getAttribute("title") || ""} ${a.getAttribute("href") || ""}`)
+      );
     }
 
     // Collect written answer & student comments from DOM + embedded script json
@@ -229,6 +243,7 @@
       answerId,
       uploadedStudFileId,
       uploadedFiles,
+      deleteLinkSeen,
       answerText: answerText.slice(0, 180),
       commentText: commentText.slice(0, 140),
       timestamp,
@@ -278,7 +293,14 @@
 
   function isCacheFresh(entry, meta, windowStatus) {
     if (!entry || !entry.checkedAt) return false;
-    if (entry.submittedStatus !== meta.submittedStatus) return false;
+    // The row only carries what PESU rendered at page load: an empty
+    // submittedStatus parses to null while the detail page answers 0 for the
+    // same draft, so strict equality never settles and every render refetches.
+    // Only the row being *ahead* of the cache should invalidate it.
+    const rowAhead =
+      (meta.submittedStatus === 1 || meta.submittedStatus === 2) &&
+      entry.submittedStatus !== meta.submittedStatus;
+    if (rowAhead) return false;
     const isClosed = /closed/i.test(cleanText(windowStatus));
     const ttl = entry.submittedStatus === 1 && isClosed ? TTL_DONE_MS : TTL_ACTIVE_MS;
     return Date.now() - entry.checkedAt < ttl;
@@ -525,8 +547,15 @@
   function badgeViewForRow(meta, detail, windowStatus, endDateStr) {
     const isClosed = /closed/i.test(cleanText(windowStatus));
     const isChecking = state.inFlight.has(meta.id) || state.queuedIds.has(meta.id);
+    // The row only carries the submittedStatus PESU rendered when the page
+    // loaded, so it lags behind a draft saved seconds ago — requiring the two
+    // to match threw that draft away and re-labelled it "Not Done". The detail
+    // page is fetched per assignment and sees the draft, so trust it unless the
+    // row is the one that is ahead (row says submitted, detail still empty).
+    const rowClaimsWork = meta.submittedStatus === 1 || meta.submittedStatus === 2;
+    const detailIsBehind = Boolean(detail && rowClaimsWork && detail.kind === "not_done");
     const effective =
-      detail && detail.submittedStatus === meta.submittedStatus
+      detail && !detailIsBehind
         ? detail
         : {
             submittedStatus: meta.submittedStatus,
@@ -545,7 +574,7 @@
     else if (files.length > 1) summary = `${files[0]} (+${files.length - 1})`;
     else if (effective.answerText) summary = `Written: "${effective.answerText}"`;
     else if (effective.commentText) summary = `Comment: "${effective.commentText}"`;
-    else if (effective.uploadedStudFileId) summary = "Uploaded file detected";
+    else if (effective.uploadedStudFileId || effective.deleteLinkSeen) summary = "Uploaded file detected";
 
     const dueHint = formatDueHint(endDateStr, windowStatus);
 
@@ -611,6 +640,8 @@
       parts.push(`Uploaded files (${detail.uploadedFiles.length}): ${detail.uploadedFiles.join(", ")}`);
     } else if (detail?.uploadedStudFileId) {
       parts.push(`Uploaded file ID: ${detail.uploadedStudFileId}`);
+    } else if (detail?.deleteLinkSeen) {
+      parts.push("Uploaded files: attached (filename not listed by PESU)");
     } else {
       parts.push("Uploaded files: None");
     }
@@ -678,6 +709,12 @@
         renderCurrentTable({ enqueue: false });
       });
       chips.appendChild(btn);
+    }
+    if (state.sessionStopped) {
+      const warn = el("div", "pesu-as-chip pesu-as-chip-todo", "PESU session expired - Re-check resumes");
+      warn.title =
+        "PESU answered a status check with a login page, so checks stopped. Click Re-check to resume.";
+      chips.appendChild(warn);
     }
     bar.appendChild(chips);
 
@@ -861,18 +898,43 @@
     const modalRoot = idInput.closest(".modal-content") || idInput.closest(".modal") || modalBody.parentElement;
     if (modalRoot && !modalRoot.dataset.pesuAssignHook) {
       modalRoot.dataset.pesuAssignHook = "1";
+      // The modal element is reused for every assignment on the page, so the id
+      // has to be read when the event happens: the captured id made only the
+      // first assignment ever opened refresh, and every later one kept the
+      // "Not Done" it had before the upload.
+      const currentAssignId = () => {
+        const input = document.querySelector(".modal #assignmentId, .modal-dialog #assignmentId");
+        const id = input ? cleanText(input.value) : "";
+        return id || lastOpenedAssignId;
+      };
+      const invalidate = () => {
+        const id = currentAssignId();
+        if (!id) return;
+        delete state.cache[id];
+        delete state.failedUntil[id];
+        state.sessionStopped = false;
+        renderCurrentTable();
+      };
       modalRoot.addEventListener(
         "click",
         (e) => {
           const btn = e.target && e.target.closest ? e.target.closest("button") : null;
           if (!btn) return;
           const lbl = cleanText(btn.textContent);
-          if (/^(save|submit|ok|yes)$/i.test(lbl)) {
-            setTimeout(() => {
-              delete state.cache[activeId];
-              renderCurrentTable();
-            }, 1200);
-          }
+          // Real buttons read "Save", "Save Draft", "Submit Assignment"… match
+          // the leading word, or a save never invalidates the cached status and
+          // the row keeps showing what it showed before the upload.
+          if (/^(save|submit|ok|yes)\b/i.test(lbl)) setTimeout(invalidate, 1200);
+        },
+        true
+      );
+      // Choosing a file already changes what PESU reports for this row, so
+      // re-check right away instead of waiting for the cache to age out.
+      modalRoot.addEventListener(
+        "change",
+        (e) => {
+          const t = e.target;
+          if (t && t.type === "file" && t.files && t.files.length) invalidate();
         },
         true
       );

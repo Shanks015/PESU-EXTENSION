@@ -10,16 +10,58 @@
   if (window.__pesuExtraFeatures) return;
   window.__pesuExtraFeatures = true;
 
-  const PYQ_SUBJECT_KEY = "pesuPyqSubject";
   const SEEN_KEY = "pesuSeenItems";
   const PYQ_BASE = "http://14.143.33.149/Search.aspx";
+  const LIBRARY_ORIGIN = "http://14.143.33.149";
 
   /* ───────────── course/subject detection (MyCourses page) ───────────── */
 
   // PESU renders courses as rows: <tr id="rowWiseCourseContent_..."> with
   // cells: [Course Code, Course Title, Course Type, Status, Action].
+  // If PESU omits or renames rowWiseCourseContent_, fall back to tables whose
+  // headers match Course Code + Course Title/Name (excluding attendance/marks/assignments).
+  const NON_COURSE_TABLE_RE =
+    /attended|conducted|percentage|75%\s*plan|due\s*date|submission|my\s*status|max\s*marks|sgpa|cgpa|grade\b/i;
+
+  function isCourseTable(table) {
+    if (!table || table.closest("#studentAttendanceSemester, #studntAsignmntId")) return false;
+    if (table.querySelector("[data-pesu-plan], [data-pesu-daily], [data-pesu-assign-col]")) return false;
+    const headerRow = (table.tHead && table.tHead.rows[0]) || table.rows[0];
+    if (!headerRow) return false;
+    const headers = Array.from(headerRow.cells).map((c) =>
+      String(c.textContent || "").replace(/\s+/g, " ").trim().toLowerCase()
+    );
+    const joined = headers.join(" | ");
+    if (!joined || NON_COURSE_TABLE_RE.test(joined)) return false;
+    const hasCodeCol = headers.some((h) => /(course|subject)\s*code|^code$/.test(h));
+    const hasTitleCol = headers.some((h) => /(course|subject)\s*(name|title)|^title$|^subject$/.test(h));
+    if (hasCodeCol && hasTitleCol) return true;
+    const bodyRows = Array.from(table.tBodies?.[0]?.rows || table.rows).filter((r) => r !== headerRow);
+    return bodyRows.some((r) => {
+      const oc = r.getAttribute("onclick") || "";
+      const hasCourseClick = /course|handleclass/i.test(oc) || Boolean(r.querySelector('[onclick*="course"], [onclick*="handleclass"]'));
+      return hasCourseClick && Boolean(courseCode(r));
+    });
+  }
+
   function courseRows() {
-    return Array.from(document.querySelectorAll('tr[id^="rowWiseCourseContent_"]'));
+    const direct = Array.from(document.querySelectorAll('tr[id^="rowWiseCourseContent_"]'));
+    if (direct.length > 0) return direct;
+
+    const fallback = [];
+    for (const table of document.querySelectorAll("table")) {
+      if (table.parentElement && table.parentElement.closest("table")) continue;
+      if (!isCourseTable(table)) continue;
+      const headerRow = (table.tHead && table.tHead.rows[0]) || table.rows[0];
+      const rows = Array.from(table.tBodies?.[0]?.rows || table.rows);
+      for (const row of rows) {
+        if (row === headerRow) continue;
+        if (row.cells.length >= 2 && (courseCode(row) || courseTitle(row))) {
+          fallback.push(row);
+        }
+      }
+    }
+    return fallback;
   }
 
   // Course code shapes seen on MyCourses: UE20CS301, UE24CS251A,
@@ -90,39 +132,55 @@
     return keys;
   }
 
+  // Resolves { rows, error }. A failed search must never masquerade as an
+  // empty one — otherwise a library outage renders as "no papers exist".
   function searchLibrary(query, subjectName) {
     return new Promise((resolve) => {
       if (!chrome.runtime?.id) {
-        resolve([]);
+        resolve({ rows: [], error: "Extension was reloaded. Refresh this page and try again." });
         return;
       }
       let settled = false;
-      const done = (rows) => {
+      const done = (rows, error) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
-        resolve(rows);
+        resolve({ rows, error: error || "" });
       };
-      const timer = setTimeout(() => done([]), 20000);
+      const timer = setTimeout(() => done([], "The library did not answer in time."), 35000);
       try {
         chrome.runtime.sendMessage(
           { action: "searchLibraryPyqs", query, year: "", subjectName: subjectName || "" },
           (res) => {
-            if (chrome.runtime?.lastError || !res || !res.ok) {
-              done([]);
+            if (chrome.runtime?.lastError) {
+              done([], chrome.runtime.lastError.message || "Lost the connection to the extension.");
+              return;
+            }
+            if (!res) {
+              done([], "The extension background did not respond.");
+              return;
+            }
+            if (!res.ok) {
+              done([], res.error || "The library search failed.");
               return;
             }
             const data = res.data || {};
             const mapped = (data.results || []).map((r) => ({
               title: r.title,
               year: r.year || 0,
-              href: r.downloadUrl || "",
+              // A record can carry the library's relative path without the
+              // absolute URL; rebuild it so the row keeps a working link.
+              href:
+                r.downloadUrl ||
+                (r.downloadPath
+                  ? `${LIBRARY_ORIGIN}/${String(r.downloadPath).replace(/^\/+/, "")}`
+                  : ""),
             }));
-            done(mapped);
+            done(mapped, "");
           }
         );
-      } catch {
-        done([]);
+      } catch (err) {
+        done([], (err && err.message) || String(err));
       }
     });
   }
@@ -153,26 +211,38 @@
       // subjectName enforces AND matching so wrong subjects reusing the same code
       // (e.g. UQ26CA641A Data Science vs old Operating Systems) are filtered out.
       if (primaryCode && title) {
-        const codeMatches = await searchLibrary(primaryCode, title);
-        if (codeMatches.length > 0) {
-          onDone(codeMatches, PYQ_BASE, primaryCode, false);
+        const codeRes = await searchLibrary(primaryCode, title);
+        if (codeRes.error) {
+          onDone([], PYQ_BASE, primaryCode, false, codeRes.error);
+          return;
+        }
+        if (codeRes.rows.length > 0) {
+          onDone(codeRes.rows, PYQ_BASE, primaryCode, false);
           return;
         }
 
         // Only if the primary code had no subject-matching papers (e.g. code was
         // reassigned from another subject or has older codes), search by title
         // or the stripped key.
-        const titleMatches = await searchLibrary(title, title);
-        if (titleMatches.length > 0) {
-          onDone(mergePyqResults([titleMatches]), PYQ_BASE, title, true);
+        const titleRes = await searchLibrary(title, title);
+        if (titleRes.error) {
+          onDone([], PYQ_BASE, title, false, titleRes.error);
+          return;
+        }
+        if (titleRes.rows.length > 0) {
+          onDone(mergePyqResults([titleRes.rows]), PYQ_BASE, title, true);
           return;
         }
 
         const altKey = keys[1];
         if (altKey && altKey !== primaryCode) {
-          const altMatches = await searchLibrary(altKey, title);
-          if (altMatches.length > 0) {
-            onDone(altMatches, PYQ_BASE, altKey, false);
+          const altRes = await searchLibrary(altKey, title);
+          if (altRes.error) {
+            onDone([], PYQ_BASE, altKey, false, altRes.error);
+            return;
+          }
+          if (altRes.rows.length > 0) {
+            onDone(altRes.rows, PYQ_BASE, altKey, false);
             return;
           }
         }
@@ -192,35 +262,44 @@
 
       for (let i = 0; i < queries.length; i++) {
         const query = queries[i];
-        const mapped = await searchLibrary(query, title);
-        if (mapped.length > 0) {
-          onDone(mapped, PYQ_BASE, query, false);
+        const res = await searchLibrary(query, title);
+        if (res.error) {
+          onDone([], PYQ_BASE, query, false, res.error);
+          return;
+        }
+        if (res.rows.length > 0) {
+          onDone(res.rows, PYQ_BASE, query, false);
           return;
         }
       }
       onDone([], PYQ_BASE, queries[0], false);
-    } catch {
-      onDone([], PYQ_BASE, primaryCode || title, false);
+    } catch (err) {
+      onDone([], PYQ_BASE, primaryCode || title, false, (err && err.message) || String(err));
     }
   }
 
   /* ───────────── QP view / download ───────────── */
 
-  function qpFileName(title) {
-    const base = String(title || "")
-      .replace(/\[[^\]]*\]/g, " ")
-      .replace(/[<>:"/\\|?*]/g, " ")
-      .replace(/\s+/g, " ")
-      .trim()
-      .slice(0, 90)
-      .trim();
-    return `${base || "question-paper"}.pdf`;
-  }
-
   function setBtn(btn, text, pending) {
     btn.textContent = text;
     btn.disabled = Boolean(pending);
     btn.style.opacity = pending ? "0.7" : "1";
+  }
+
+  // Every path to a paper (title link, Open, ctrl/middle-click) must go through
+  // the extension viewer: raw http:// links get upgraded to https:// by modern
+  // browsers and land on an error page, which is the whole reason pyqViewer
+  // exists. Falls back to the raw URL only when the extension is unavailable.
+  function pyqViewerUrl(target, title) {
+    if (!target) return "";
+    if (!chrome.runtime?.id) return target;
+    try {
+      return chrome.runtime.getURL(
+        `pyqViewer.html?url=${encodeURIComponent(target)}&title=${encodeURIComponent(title || "")}`
+      );
+    } catch {
+      return target;
+    }
   }
 
   function viewQp(result, btn) {
@@ -237,7 +316,7 @@
       return;
     }
     chrome.runtime.sendMessage(
-      { action: "OPEN_TAB", url: target, fallbackUrl: target },
+      { action: "OPEN_TAB", url: pyqViewerUrl(target, result.title) || target, fallbackUrl: target },
       (res) => {
         if (!res || !res.ok) window.open(target, "_blank");
         done();
@@ -245,23 +324,49 @@
     );
   }
 
-  function downloadQp(result, btn) {
+  function downloadQp(result, btn, status) {
+    const setStatus = (text, isError) => {
+      if (!status) return;
+      status.textContent = text || "";
+      status.classList.toggle("pqp-status--err", Boolean(isError));
+    };
     setBtn(btn, "…", true);
+    setStatus("Saving…", false);
     const url = result.href || "";
-    if (!url || !chrome.runtime?.id) {
+    if (!url) {
       setBtn(btn, "Save", false);
-      if (url) window.open(url, "_blank");
+      setStatus("No PDF link for this record.", true);
       return;
     }
-    const filename = `PESU_QPs/${qpFileName(result.title)}`;
-    chrome.runtime.sendMessage({ action: "DOWNLOAD_URL", url, filename }, (res) => {
-      if (res && res.ok) {
-        setBtn(btn, "Saved", false);
-      } else {
-        setBtn(btn, "Save", false);
-        window.open(url, "_blank");
-      }
-    });
+    if (!chrome.runtime?.id) {
+      setBtn(btn, "Save", false);
+      setStatus("Extension was reloaded. Refresh this page and try again.", true);
+      return;
+    }
+    btn.title = "";
+    try {
+      chrome.runtime.sendMessage(
+        { action: "downloadLibraryPyq", paper: { downloadUrl: url, title: result.title || "" } },
+        (res) => {
+          if (chrome.runtime?.lastError || !res || !res.ok) {
+            setBtn(btn, "Save", false);
+            const err =
+              (res && res.error) ||
+              (chrome.runtime?.lastError && chrome.runtime.lastError.message) ||
+              "Download failed";
+            btn.title = err;
+            setStatus("Download failed: " + err, true);
+            return;
+          }
+          setBtn(btn, "Saved", false);
+          btn.title = "Saved to PESU_QPs";
+          setStatus("Saved to PESU_QPs", false);
+        }
+      );
+    } catch (err) {
+      setBtn(btn, "Save", false);
+      setStatus("Download failed: " + (err.message || String(err)), true);
+    }
   }
 
   /* ───────────── UI panel ───────────── */
@@ -308,12 +413,14 @@
 a.pqp-name{cursor:pointer}
 a.pqp-name:hover{color:#1f4d3a;text-decoration:underline;text-underline-offset:2px}
 .pqp-actions{display:flex;gap:7px;margin-top:6px}
-.pqp-mini{padding:2px 10px;border:1px solid #d9d3c4;border-radius:6px;background:#fff;color:#4d4a3f;font-family:inherit;font-size:11px;font-weight:600;cursor:pointer;transition:background .12s,border-color .12s}
+.pqp-mini{display:inline-block;padding:2px 10px;border:1px solid #d9d3c4;border-radius:6px;background:#fff;color:#4d4a3f;font-family:inherit;font-size:11px;font-weight:600;line-height:1.5;text-decoration:none;cursor:pointer;transition:background .12s,border-color .12s}
 .pqp-mini:hover{background:#f4f1e8;border-color:#c3b28a}
 .pqp-mini:disabled{opacity:.6;cursor:default}
 .pqp-mini:focus-visible{outline:2px solid #b9a87f;outline-offset:1px}
 .pqp-mini--solid{border-color:#2f3a2f;background:#2f3a2f;color:#f8f6ef}
 .pqp-mini--solid:hover{border-color:#3c4a3c;background:#3c4a3c}
+.pqp-status{display:block;margin-top:6px;font-size:11px;color:#7b7568;line-height:1.3;word-break:break-word}
+.pqp-status--err{color:#b42318}
 .pqp-note{margin:0 0 9px;padding:6px 9px;border-left:2px solid #c9a86a;border-radius:0 6px 6px 0;background:#faf6ec;color:#7a6538;font-size:11.5px}
 .pqp-empty{padding:22px 8px;color:#948d7d;font-size:12px;text-align:center}
 .pqp-empty b{display:block;margin-bottom:2px;color:#4d4a3f;font-size:13px;font-weight:600}
@@ -489,13 +596,18 @@ a.pqp-name:hover{color:#1f4d3a;text-decoration:underline;text-underline-offset:2
     const item = h("div", "pqp-item");
     item.appendChild(h("div", "pqp-file", "PDF"));
 
+    // Both the title and the Open control point at the viewer page, so every
+    // click mode — plain, ctrl, middle — opens the viewer instead of the raw
+    // http:// link (JS cannot intercept modifier/middle clicks).
+    const viewerHref = pyqViewerUrl(result.href, result.title);
+
     const main = h("div", "pqp-item-main");
     // Only link to a real paper file — never send people to the library site.
     const name = document.createElement(result.href ? "a" : "span");
     name.className = "pqp-name";
     name.textContent = result.title;
     if (result.href) {
-      name.href = result.href;
+      name.href = viewerHref;
       name.target = "_blank";
       name.rel = "noopener";
       name.title = "Open this paper";
@@ -503,21 +615,42 @@ a.pqp-name:hover{color:#1f4d3a;text-decoration:underline;text-underline-offset:2
     main.appendChild(name);
 
     const actions = h("div", "pqp-actions");
-    const open = h("button", "pqp-mini pqp-mini--solid", "Open");
-    open.type = "button";
-    open.addEventListener("click", () => viewQp(result, open));
+    const open = h(result.href ? "a" : "button", "pqp-mini pqp-mini--solid", "Open");
+    if (result.href) {
+      open.href = viewerHref;
+      open.target = "_blank";
+      open.rel = "noopener";
+      open.title = "Open this paper";
+      open.addEventListener("click", (e) => {
+        if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+        e.preventDefault();
+        viewQp(result, open);
+      });
+    } else {
+      open.type = "button";
+      open.disabled = true;
+      open.title = "No download link in this library record";
+    }
     const save = h("button", "pqp-mini", "Save");
     save.type = "button";
-    save.addEventListener("click", () => downloadQp(result, save));
+    const status = h("span", "pqp-status", "");
+    if (!result.href) {
+      // Open is disabled and cannot explain itself — state it on the row so
+      // the missing link is visible without clicking anything.
+      status.textContent = "No download link in this library record";
+      status.classList.add("pqp-status--err");
+    }
+    save.addEventListener("click", () => downloadQp(result, save, status));
     actions.appendChild(open);
     actions.appendChild(save);
     main.appendChild(actions);
+    main.appendChild(status);
 
     item.appendChild(main);
     return item;
   }
 
-  function showResults(course, results, fallbackUrl, query, isFallback) {
+  function showResults(course, results, fallbackUrl, query, isFallback, error) {
     const p = ensurePanel();
     p.innerHTML = "";
     p.appendChild(
@@ -531,6 +664,23 @@ a.pqp-name:hover{color:#1f4d3a;text-decoration:underline;text-underline-offset:2
     );
 
     const body = h("div", "pqp-body");
+
+    if (error) {
+      // A failed search is not an empty library — say which one happened and
+      // offer a retry instead of claiming the course has no papers.
+      const box = h("div", "pqp-empty");
+      box.appendChild(h("b", null, "Couldn't reach the library"));
+      box.appendChild(document.createTextNode(error));
+      body.appendChild(box);
+      const retryRow = h("div", "pqp-search");
+      const retry = h("button", "pqp-btn", "Retry");
+      retry.type = "button";
+      retry.addEventListener("click", () => pickCourse(course));
+      retryRow.appendChild(retry);
+      body.appendChild(retryRow);
+      p.appendChild(body);
+      return;
+    }
 
     if (isFallback && query) {
       body.appendChild(
@@ -576,11 +726,6 @@ a.pqp-name:hover{color:#1f4d3a;text-decoration:underline;text-underline-offset:2
 
   function pickCourse(course) {
     const label = course.code || course.title || "";
-    try {
-      chrome.storage.local.set({ [PYQ_SUBJECT_KEY]: label });
-    } catch {
-      /* ignore */
-    }
 
     const seq = ++searchSeq;
     const p = ensurePanel();
@@ -612,13 +757,86 @@ a.pqp-name:hover{color:#1f4d3a;text-decoration:underline;text-underline-offset:2
     }
     p.appendChild(body);
 
-    runPyqSearch(course, (results, url, query, isFallback) => {
+    runPyqSearch(course, (results, url, query, isFallback, error) => {
       if (seq !== searchSeq || !panel || !document.contains(panel)) return;
-      showResults(course, results, url, query, isFallback);
+      showResults(course, results, url, query, isFallback, error);
     });
   }
 
   /* ───────────── inline PYQ links on course rows ───────────── */
+
+  function visibleActionCell(row) {
+    const cells = Array.from(row.querySelectorAll("td"));
+    for (let i = cells.length - 1; i >= 0; i--) {
+      const style = window.getComputedStyle(cells[i]);
+      if (style.display !== "none" && style.visibility !== "hidden") return cells[i];
+    }
+    return cells[cells.length - 1] || null;
+  }
+
+  function currentCourseFromPage() {
+    const parts =
+      window.PesuCourseFiles && typeof window.PesuCourseFiles.courseParts === "function"
+        ? window.PesuCourseFiles.courseParts()
+        : null;
+    if (parts && (parts.code || parts.title)) {
+      return { code: parts.code || "", title: parts.title || "" };
+    }
+    const heading = document.querySelector(
+      ".coursecontent-navigation-area h2, .coursecontent-navigation-area h3, .page_header h2, .page_header h3"
+    );
+    const raw = String(heading?.textContent || "").replace(/\s+/g, " ").trim();
+    if (!raw) return null;
+    const m = raw.match(/^([A-Z]{1,4}\d{2}[A-Z0-9]+)\s*[-–:]\s*(.+)$/i);
+    if (m) return { code: m[1].toUpperCase(), title: m[2].trim() };
+    return { code: "", title: raw };
+  }
+
+  function injectCoursePagePyqButton() {
+    const onCoursePage = Boolean(
+      document.querySelector("#CourseContentId") ||
+        document.querySelector("#courselistunit a[onclick*='handleclassUnit']") ||
+        document.querySelector("[onclick*='handleclasscoursecontentunit']")
+    );
+    if (!onCoursePage) {
+      const stale = document.getElementById("pesu-course-pyq-btn");
+      if (stale) stale.remove();
+      return;
+    }
+    const course = currentCourseFromPage();
+    if (!course || (!course.code && !course.title)) return;
+
+    const dlBar = document.getElementById("pesu-course-dl-bar");
+    const anchor =
+      dlBar ||
+      document.getElementById("courselistunit") ||
+      document.querySelector("#CourseContentId");
+    if (!anchor) return;
+
+    let btn = document.getElementById("pesu-course-pyq-btn");
+    if (!btn) {
+      btn = document.createElement("a");
+      btn.id = "pesu-course-pyq-btn";
+      btn.className = "pqp-link";
+      btn.href = "#";
+      btn.textContent = "PYQs";
+      btn.style.marginLeft = dlBar ? "8px" : "0";
+      btn.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const live = currentCourseFromPage() || course;
+        pickCourse(live);
+      });
+      btn.addEventListener("mousedown", (e) => e.stopPropagation());
+    }
+    btn.title = course.code ? `Question papers for ${course.code}` : `Question papers for ${course.title}`;
+
+    if (dlBar) {
+      if (btn.parentNode !== dlBar) dlBar.appendChild(btn);
+    } else if (anchor.parentNode && btn.nextElementSibling !== anchor) {
+      anchor.parentNode.insertBefore(btn, anchor);
+    }
+  }
 
   function injectInlinePyqLinks() {
     courseRows().forEach((row) => {
@@ -628,9 +846,8 @@ a.pqp-name:hover{color:#1f4d3a;text-decoration:underline;text-underline-offset:2
       if (!code && !title) return;
       row.dataset.pesuPyq = "1";
 
-      // Put the link in the Action cell (last td) to avoid row click navigation.
-      const cells = row.querySelectorAll("td");
-      const actionCell = cells[cells.length - 1];
+      // Put the link in the last visible Action cell to avoid row click navigation.
+      const actionCell = visibleActionCell(row);
       if (!actionCell) return;
 
       const link = document.createElement("a");
@@ -649,6 +866,7 @@ a.pqp-name:hover{color:#1f4d3a;text-decoration:underline;text-underline-offset:2
       link.addEventListener("mousedown", (e) => e.stopPropagation());
       actionCell.appendChild(link);
     });
+    injectCoursePagePyqButton();
   }
 
   /* ───────────── update notifications ───────────── */
@@ -741,9 +959,10 @@ a.pqp-name:hover{color:#1f4d3a;text-decoration:underline;text-underline-offset:2
     queued = setTimeout(() => {
       queued = 0;
       injectInlinePyqLinks();
-    }, 600);
+    }, 450);
   });
   mo.observe(document.documentElement, { childList: true, subtree: true });
 
+  setInterval(injectInlinePyqLinks, 2500);
   setInterval(checkForUpdates, 5 * 60 * 1000);
 })();

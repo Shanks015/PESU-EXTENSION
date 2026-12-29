@@ -261,6 +261,14 @@
 
     .menu-note[hidden] { display: none; }
 
+    .menu-sep {
+      height: 1px;
+      margin: 4px 6px;
+      background: var(--bar-line);
+    }
+
+    .menu button[hidden] { display: none; }
+
     .menu button {
       appearance: none;
       display: flex;
@@ -624,6 +632,10 @@
         </button>
         <div class="menu" id="downloadMenu" role="menu" aria-label="Download format" hidden>
           <div class="menu-note" id="menuNote" hidden></div>
+          <button type="button" role="menuitem" id="originalBtn">
+            Original <span id="originalNote">byte-for-byte original</span>
+          </button>
+          <div class="menu-sep" aria-hidden="true"></div>
           <button type="button" role="menuitem" data-format="pdf">PDF <span>slides with selectable text</span></button>
           <button type="button" role="menuitem" data-format="docx">Word <span>text only, .docx</span></button>
           <button type="button" role="menuitem" data-format="pptx">PowerPoint <span>editable text, .pptx</span></button>

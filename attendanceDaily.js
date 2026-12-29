@@ -186,7 +186,7 @@
 
     // Background worker authenticates against /MAcademy, saves local encrypted vault for 30-min auto-renewal,
     // and prefetches day-to-day attendance while the page navigates to the student dashboard.
-    sendMsg({ action: "PESU_ATT_LOGIN_AND_PREFETCH", username, password, remember: true });
+    sendMsg({ action: "PESU_ATT_LOGIN_AND_PREFETCH", username, password, remember: true, fromWebsiteHook: true });
   }
 
   let loginHooked = false;
@@ -1095,23 +1095,23 @@
 
     // Card 1: Overall aggregate
     const c1 = el("div", "pesu-ins-card");
-    c1.appendChild(el("div", "pesu-ins-label", "Overall Attendance"));
+    c1.appendChild(el("div", "pesu-ins-label", "Overall"));
     c1.appendChild(
-      el("div", "pesu-ins-val", `${insights.overallPct.toFixed(1)}% (${insights.totalAttended}/${insights.totalConducted} hrs)`)
+      el("div", "pesu-ins-val", `${insights.overallPct.toFixed(1)}% · ${insights.totalAttended}/${insights.totalConducted}h`)
     );
     const fullDaysText =
       insights.avgCollegeHoursPerDay > 1.05 && insights.overallSkipHours > 0
-        ? ` (~${(Math.floor((insights.overallSkipHours / insights.avgCollegeHoursPerDay) * 2) / 2)} college days)`
+        ? ` (~${(Math.floor((insights.overallSkipHours / insights.avgCollegeHoursPerDay) * 2) / 2)} days)`
         : "";
     c1.appendChild(
       el(
         "div",
         "pesu-ins-sub",
         insights.overallSkipHours > 0
-          ? `Aggregate buffer: ${insights.overallSkipHours} hrs${fullDaysText} · Avg ${insights.avgCollegeHoursPerDay.toFixed(1)} hrs/day`
+          ? `Skip ${insights.overallSkipHours}h${fullDaysText} · ${insights.avgCollegeHoursPerDay.toFixed(1)}h/day`
           : insights.overallAttendHours > 0
-          ? `Need ${insights.overallAttendHours} hrs in a row overall for 75%`
-          : "Right on the 75% aggregate line"
+          ? `Attend ${insights.overallAttendHours}h for 75%`
+          : "At 75% line"
       )
     );
     grid.appendChild(c1);
@@ -1120,7 +1120,7 @@
     if (insights.tightest) {
       const t = insights.tightest;
       const c2 = el("div", "pesu-ins-card");
-      c2.appendChild(el("div", "pesu-ins-label", t.pct < 75 ? "Below 75% Alert" : "Tightest Subject"));
+      c2.appendChild(el("div", "pesu-ins-label", t.pct < 75 ? "Below 75%" : "Lowest Subject"));
       c2.appendChild(el("div", "pesu-ins-val", `${t.code || t.name} · ${t.pct.toFixed(1)}%`));
       const pace = t.cadence.avgHoursPerDay > 1.05 ? ` (~${t.cadence.avgHoursPerDay.toFixed(1)}h/day)` : "";
       c2.appendChild(
@@ -1128,8 +1128,8 @@
           "div",
           "pesu-ins-sub",
           t.pct < 75
-            ? `Attend ${t.attendHours} hrs in a row${pace} to reach 75%`
-            : `Safe to skip ${t.skipHours} hrs${pace}`
+            ? `Attend ${t.attendHours}h${pace} for 75%`
+            : `Skip ${t.skipHours}h${pace}`
         )
       );
       grid.appendChild(c2);
@@ -1141,12 +1141,12 @@
     const simBox = el("div", "pesu-sim-box");
     const simHead = el("div", "pesu-da-drawer-head");
     simHead.style.marginBottom = "4px";
-    simHead.appendChild(el("div", "pesu-da-title", "If You Skip College..."));
+    simHead.appendChild(el("div", "pesu-da-title", "Skip Days"));
 
     const controls = el("div", "pesu-da-chips");
     for (const d of [1, 2, 3]) {
       const active = state.simDays === d;
-      const b = el("button", `pesu-da-btn${active ? " pesu-da-btn-active" : ""}`, `Skip ${d} day${d > 1 ? "s" : ""}`);
+      const b = el("button", `pesu-da-btn${active ? " pesu-da-btn-active" : ""}`, `${d} day${d > 1 ? "s" : ""}`);
       b.type = "button";
       b.addEventListener("click", () => {
         state.simDays = d;
@@ -1158,11 +1158,9 @@
     simBox.appendChild(simHead);
 
     const sim = simulateSkipPlan(insights, state.simDays);
-    const subjDayStr =
-      insights.avgSubjectsPerDay > 0 ? `~${insights.avgSubjectsPerDay.toFixed(1)} subjects/day` : "~3 subjects/day";
     const simNote =
-      `Missing ${sim.days} day${sim.days > 1 ? "s" : ""} (~${sim.totalDayMissedHours} hrs at ${subjDayStr}, ~${sim.estHoursPerDay} hrs/day) changes overall ${insights.overallPct.toFixed(1)}% -> ${sim.overallAfterPct.toFixed(1)}%. ` +
-      `Since the timetable changes weekly, per-subject drop if you have class${sim.days > 1 ? ` all ${sim.days} days` : ""}:`;
+      `Miss ${sim.days} day${sim.days > 1 ? "s" : ""}: ${sim.totalDayMissedHours}h, overall ${insights.overallPct.toFixed(1)}% → ${sim.overallAfterPct.toFixed(1)}%. ` +
+      `Timetable changes weekly, so per subject${sim.days > 1 ? ` (if class all ${sim.days} days)` : ""}:`;
     simBox.appendChild(el("div", "pesu-da-meta", simNote));
 
     const pills = el("div", "pesu-sim-pills");
@@ -1172,12 +1170,12 @@
         : it.dropsBelow80
         ? "pesu-sim-pill pesu-sim-pill-warn"
         : "pesu-sim-pill";
-      const tag = it.dropsBelow75 ? " (Below 75%!)" : "";
+      const tag = it.dropsBelow75 ? " (Below 75%)" : "";
       pills.appendChild(
         el(
           "span",
           cls,
-          `${it.code} (-${it.missedHours}h): ${it.beforePct.toFixed(1)}% -> ${it.afterPct.toFixed(1)}%${tag}`
+          `${it.code}: ${it.beforePct.toFixed(1)}% → ${it.afterPct.toFixed(1)}%${tag}`
         )
       );
     }
@@ -2128,7 +2126,28 @@
     }
   }
 
+  let initInFlight = null;
+  let initQueued = false;
+
   async function initForCurrentSemester() {
+    if (initInFlight) {
+      initQueued = true;
+      return initInFlight;
+    }
+    initInFlight = (async () => {
+      try {
+        do {
+          initQueued = false;
+          await runInitForCurrentSemester();
+        } while (initQueued);
+      } finally {
+        initInFlight = null;
+      }
+    })();
+    return initInFlight;
+  }
+
+  async function runInitForCurrentSemester() {
     const ctx = findAttendanceContext();
     if (!ctx.container && !ctx.table) return;
 
@@ -2147,7 +2166,14 @@
       state.userPickedDate = false;
     }
 
-    const res = await sendMsg({ action: "PESU_ATT_GET_STATE", batchClassId: state.batchClassId });
+    let res = await sendMsg({ action: "PESU_ATT_GET_STATE", batchClassId: state.batchClassId });
+    if (!res.ok) {
+      // Retry once after waking the MV3 service worker in case the initial port closed on navigation.
+      await sendMsg({ action: "PESU_ATT_PING" });
+      await new Promise((r) => setTimeout(r, 350));
+      res = await sendMsg({ action: "PESU_ATT_GET_STATE", batchClassId: state.batchClassId });
+    }
+
     if (res.ok) {
       state.connected = !!res.connected;
       state.expired = !!res.expired;
@@ -2156,11 +2182,18 @@
       state.credentialsInvalid = !!res.credentialsInvalid;
       state.loginError = res.loginError || "";
       state.savedUsername = res.savedUsername || "";
+      state.error = "";
       if (res.cached) {
         state.listData = res.cached.listData || null;
         state.reportsBySubjectId = res.cached.subjects || {};
         state.fetchedAt = res.cached.fetchedAt || 0;
       }
+    } else {
+      // Never auto-open the "Sign in once" prompt on a background messaging error;
+      // show the actual error instead of pretending no password was saved.
+      state.error = res.error || "Could not reach extension background worker. Refresh the page and try again.";
+      renderAll();
+      return;
     }
 
     // Saved password failed (changed/reset) or none saved yet: open the form
@@ -2226,7 +2259,7 @@
   if (chrome.storage?.onChanged) {
     chrome.storage.onChanged.addListener((changes, areaName) => {
       if (areaName !== "local") return;
-      if (changes.pesuMobileAuth || changes.pesuDailyAttCache) {
+      if (changes.pesuMobileAuth || changes.pesuMobileCredVault || changes.pesuMobileLoginIssue) {
         const ctx = findAttendanceContext();
         if (ctx.container || ctx.table) {
           initForCurrentSemester();

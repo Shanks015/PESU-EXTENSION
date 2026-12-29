@@ -13,7 +13,7 @@ chrome.runtime.onInstalled.addListener(() => {
   });
 });
 
-import { searchLibraryPyqs, openLibraryPyq, downloadLibraryPyq } from './libraryPyq.js';
+import { searchLibraryPyqs, downloadLibraryPyq } from './libraryPyq.js';
 
 // When the extension is reloaded/updated, content scripts already injected in
 // open tabs keep running the old code (and often behave like a stale build).
@@ -96,21 +96,6 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     return true;
   }
 
-  if (request.action === "DOWNLOAD_URL") {
-    try {
-      chrome.downloads.download(
-        { url: request.url, filename: request.filename || "", saveAs: false },
-        (id) => {
-          const error = chrome.runtime.lastError;
-          sendResponse({ ok: !error && id !== undefined, id, error: error && error.message });
-        }
-      );
-    } catch (err) {
-      sendResponse({ ok: false, error: err.message || String(err) });
-    }
-    return true;
-  }
-
   function injectTabScripts(sender, files, sendResponse) {
     const tabId = sender.tab && sender.tab.id;
     if (typeof tabId !== "number") {
@@ -181,13 +166,6 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
 
   if (request.action === "searchLibraryPyqs") {
     searchLibraryPyqs({ query: request.query, year: request.year, subjectName: request.subjectName })
-      .then((data) => sendResponse({ ok: true, data }))
-      .catch((err) => sendResponse({ ok: false, error: err.message || String(err) }));
-    return true;
-  }
-
-  if (request.action === "openLibraryPyq") {
-    openLibraryPyq(request.paper || {})
       .then((data) => sendResponse({ ok: true, data }))
       .catch((err) => sendResponse({ ok: false, error: err.message || String(err) }));
     return true;
@@ -288,23 +266,58 @@ const PESU_ATT_CRED_KEY_NAME = "pesuMobileCredKey";
 // from "the saved password was rejected (it may have changed)".
 const PESU_ATT_LOGIN_ISSUE_KEY = "pesuMobileLoginIssue";
 const PESU_ATT_CACHE_TTL_MS = 3 * 60 * 1000;
-const PESU_ATT_MAX_CACHED_SEMESTERS = 10;
+const PESU_ATT_MAX_CACHED_SEMESTERS = 6;
+const PESU_ATT_CRITICAL_KEYS = new Set([
+  PESU_ATT_AUTH_KEY,
+  PESU_ATT_CRED_VAULT_KEY,
+  PESU_ATT_CRED_KEY_NAME,
+]);
 
 function attStorageGet(key) {
   return new Promise((resolve) => {
-    chrome.storage.local.get({ [key]: null }, (res) => resolve(res ? res[key] : null));
+    try {
+      chrome.storage.local.get({ [key]: null }, (res) => {
+        if (chrome.runtime.lastError) {
+          resolve(null);
+          return;
+        }
+        resolve(res ? res[key] : null);
+      });
+    } catch {
+      resolve(null);
+    }
   });
 }
 
-function attStorageSet(key, value) {
+function attStorageSetRaw(key, value) {
   return new Promise((resolve) => {
-    chrome.storage.local.set({ [key]: value }, () => resolve());
+    try {
+      chrome.storage.local.set({ [key]: value }, () => {
+        const err = chrome.runtime.lastError;
+        resolve(err ? { ok: false, error: err.message || "Storage write failed." } : { ok: true });
+      });
+    } catch (err) {
+      resolve({ ok: false, error: err?.message || String(err) });
+    }
   });
+}
+
+async function attStorageSet(key, value) {
+  const first = await attStorageSetRaw(key, value);
+  if (first.ok || !PESU_ATT_CRITICAL_KEYS.has(key)) return first;
+  // If local storage quota is full from caches, drop expendable caches and retry
+  // so login session and encrypted credential vault never silently fail to persist.
+  await attStorageRemove([PESU_ATT_CACHE_KEY, "pesuLibrarySearchCacheV3", "pesuAssignmentCacheV1"]);
+  return attStorageSetRaw(key, value);
 }
 
 function attStorageRemove(keys) {
   return new Promise((resolve) => {
-    chrome.storage.local.remove(keys, () => resolve());
+    try {
+      chrome.storage.local.remove(keys, () => resolve());
+    } catch {
+      resolve();
+    }
   });
 }
 
@@ -539,8 +552,19 @@ async function trySilentRelogin() {
   if (silentReloginInFlight) return silentReloginInFlight;
   silentReloginInFlight = (async () => {
     try {
+      const vaultRaw = await attStorageGet(PESU_ATT_CRED_VAULT_KEY);
       const creds = await loadLocalCredVault();
-      if (!creds?.username || !creds?.password) return null;
+      if (!creds?.username || !creds?.password) {
+        if (vaultRaw?.iv || vaultRaw?.ct) {
+          await clearLocalCredVault();
+          await setLoginIssue({
+            invalid: false,
+            error: "Saved login data could not be read - enter it once to save again.",
+            at: Date.now(),
+          });
+        }
+        return null;
+      }
       const loginRes = await authenticateMobileCredentials(creds.username, creds.password);
       if (loginRes.ok && loginRes.auth) {
         await clearLoginIssue();
@@ -578,39 +602,52 @@ async function trySilentRelogin() {
   return silentReloginInFlight;
 }
 
+let refreshTokenInFlight = null;
+
 async function tryRefreshMobileToken(auth) {
   if (!auth?.refreshToken) return null;
-  try {
-    const res = await fetch(PESU_API_ORIGIN + "/MAcademy/mobile/mobilelogin/refresh", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Accept: "application/json" },
-      credentials: "omit",
-      body: JSON.stringify({ refreshToken: auth.refreshToken }),
-    });
-    if (!res.ok) return null;
-    const json = await res.json();
-    if (!json?.accessToken) return null;
-    const nextAuth = {
-      ...auth,
-      accessToken: json.accessToken,
-      refreshToken: json.refreshToken || auth.refreshToken,
-      accessTokenExpiresAt:
-        decodeJwtExpMs(json.accessToken) ||
-        Date.now() + Number(json.accessTokenExpiryMinutes || 30) * 60 * 1000,
-      updatedAt: Date.now(),
-    };
-    await attStorageSet(PESU_ATT_AUTH_KEY, nextAuth);
-    return nextAuth;
-  } catch {
-    return null;
-  }
+  if (refreshTokenInFlight) return refreshTokenInFlight;
+  refreshTokenInFlight = (async () => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 15000);
+    try {
+      const res = await fetch(PESU_API_ORIGIN + "/MAcademy/mobile/mobilelogin/refresh", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        credentials: "omit",
+        body: JSON.stringify({ refreshToken: auth.refreshToken }),
+        signal: controller.signal,
+      });
+      if (!res.ok) return null;
+      const json = await res.json();
+      if (!json?.accessToken) return null;
+      const nextAuth = {
+        ...auth,
+        accessToken: json.accessToken,
+        refreshToken: json.refreshToken || auth.refreshToken,
+        accessTokenExpiresAt:
+          decodeJwtExpMs(json.accessToken) ||
+          Date.now() + Number(json.accessTokenExpiryMinutes || 30) * 60 * 1000,
+        updatedAt: Date.now(),
+      };
+      await attStorageSet(PESU_ATT_AUTH_KEY, nextAuth);
+      return nextAuth;
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+      refreshTokenInFlight = null;
+    }
+  })();
+  return refreshTokenInFlight;
 }
 
 function isTokenExpiredResponse(res) {
   if (!res) return false;
   if (res.status === 401) return true;
-  if (res.json && Number(res.json.status) === 401) return true;
-  if (res.json && /token expired|unauthorized/i.test(String(res.json.message || ""))) return true;
+  if (res.json && (Number(res.json.status) === 401 || Number(res.json.statusCode) === 401)) return true;
+  const msg = String(res.json?.message || res.json?.statusDescription || res.json?.errorMessage || "");
+  if (msg && /token expired|invalid token|unauthorized/i.test(msg)) return true;
   return false;
 }
 
@@ -667,16 +704,28 @@ async function writeAttCacheEntry(cacheKey, updater) {
   return next;
 }
 
+let loginPasswordInFlight = null;
+
 async function handlePesuAttGetState(request) {
+  if (loginPasswordInFlight) {
+    try { await loginPasswordInFlight; } catch { /* ignore */ }
+  }
   let auth = await attStorageGet(PESU_ATT_AUTH_KEY);
   let vault = await attStorageGet(PESU_ATT_CRED_VAULT_KEY);
   let hasVault = !!(vault?.iv && vault?.ct);
   let issue = (await attStorageGet(PESU_ATT_LOGIN_ISSUE_KEY)) || null;
   let tokenExpired = auth?.accessTokenExpiresAt ? Date.now() >= auth.accessTokenExpiresAt - 10000 : false;
 
-  // Sign in directly whenever the saved session is missing or stale. This is
-  // the whole point of saving the password once: the user never sees a form
-  // while the saved credentials still work.
+  // Try refresh token first (works for both password and OTP sessions), then
+  // fall back to silent password re-login when needed.
+  if (auth?.accessToken && tokenExpired) {
+    const refreshed = await tryRefreshMobileToken(auth);
+    if (refreshed?.accessToken) {
+      auth = refreshed;
+      tokenExpired = false;
+    }
+  }
+
   if (hasVault && (!auth?.accessToken || tokenExpired)) {
     const fresh = await trySilentRelogin();
     if (fresh?.accessToken) auth = fresh;
@@ -745,43 +794,52 @@ async function handlePesuAttAutoLogin() {
 }
 
 async function handlePesuAttLoginPassword(request) {
-  const username = String(request?.username || "").trim();
-  const password = String(request?.password || "");
-  if (!username || !password) {
-    return { ok: false, error: "Please enter both SRN/Username and password." };
-  }
-  const out = await authenticateMobileCredentials(username, password);
-  if (!out.ok) {
-    if (out.invalidCredentials) {
-      // Only drop a saved password that belongs to the same login. A failed
-      // attempt for another username (say, an email login on the website form)
-      // must not wipe a working saved SRN/password pair.
-      const saved = await loadLocalCredVault();
-      const sameUser =
-        !saved?.username || saved.username.trim().toLowerCase() === username.trim().toLowerCase();
-      if (sameUser) {
-        await clearLocalCredVault();
-        await setLoginIssue({
-          invalid: true,
-          error: out.error || "PESU rejected that password.",
-          at: Date.now(),
-        });
-      }
+  const run = (async () => {
+    const username = String(request?.username || "").trim();
+    const password = String(request?.password || "");
+    const fromWebsiteHook = !!request?.fromWebsiteHook;
+    if (!username || !password) {
+      return { ok: false, error: "Please enter both SRN/Username and password." };
     }
-    return { ok: false, error: out.error, invalidCredentials: !!out.invalidCredentials };
+    const out = await authenticateMobileCredentials(username, password);
+    if (!out.ok) {
+      // Passive website-login capture must never wipe an existing working vault
+      // or mark saved credentials invalid (e.g., autofill glitch, typo, or
+      // non-SRN login on the website form).
+      if (out.invalidCredentials && !fromWebsiteHook) {
+        const saved = await loadLocalCredVault();
+        const sameUser =
+          !saved?.username || saved.username.trim().toLowerCase() === username.trim().toLowerCase();
+        if (sameUser) {
+          await clearLocalCredVault();
+          await setLoginIssue({
+            invalid: true,
+            error: out.error || "PESU rejected that password.",
+            at: Date.now(),
+          });
+        }
+      }
+      return { ok: false, error: out.error, invalidCredentials: !!out.invalidCredentials };
+    }
+    // Save once, reuse forever (unless the user explicitly logs out).
+    await saveLocalCredVault(username, password);
+    await clearLoginIssue();
+    const auth = out.auth;
+    return {
+      ok: true,
+      connected: true,
+      expired: false,
+      credentialsSaved: true,
+      user: auth.user,
+      attMenuId: auth.attMenuId,
+    };
+  })();
+  loginPasswordInFlight = run;
+  try {
+    return await run;
+  } finally {
+    if (loginPasswordInFlight === run) loginPasswordInFlight = null;
   }
-  // Save once, reuse forever (unless the user explicitly logs out).
-  await saveLocalCredVault(username, password);
-  await clearLoginIssue();
-  const auth = out.auth;
-  return {
-    ok: true,
-    connected: true,
-    expired: false,
-    credentialsSaved: true,
-    user: auth.user,
-    attMenuId: auth.attMenuId,
-  };
 }
 
 async function handlePesuAttLoginAndPrefetch(request) {
@@ -859,13 +917,23 @@ async function handlePesuAttOtpVerify(request) {
     return { ok: false, error: msg };
   }
   const auth = await persistMobileSession({ ...body, accessToken: token, mobileJsonObject: mobile });
+  await clearLoginIssue();
   return { ok: true, connected: true, expired: false, user: auth.user, attMenuId: auth.attMenuId };
 }
 
 async function resolveActiveAuth() {
+  if (loginPasswordInFlight) {
+    try { await loginPasswordInFlight; } catch { /* ignore */ }
+  }
   let auth = await attStorageGet(PESU_ATT_AUTH_KEY);
-  if (!auth?.accessToken) {
-    auth = await trySilentRelogin();
+  const expired = auth?.accessTokenExpiresAt ? Date.now() >= auth.accessTokenExpiresAt - 10000 : false;
+  if (auth?.accessToken && expired) {
+    const refreshed = await tryRefreshMobileToken(auth);
+    if (refreshed?.accessToken) return refreshed;
+  }
+  if (!auth?.accessToken || expired) {
+    const relogged = await trySilentRelogin();
+    if (relogged?.accessToken) return relogged;
   }
   return auth;
 }

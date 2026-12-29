@@ -28,6 +28,8 @@ const EXTENSION_FILES = [
   "viewer.html",
   "viewer.js",
   "exporter.js",
+  "pyqViewer.html",
+  "pyqViewer.js",
   "pdf.min.js",
   "pdf.worker.min.js",
   "tesseract.min.js",
